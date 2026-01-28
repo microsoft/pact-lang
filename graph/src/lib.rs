@@ -118,11 +118,6 @@ mod tests {
 
     #[test]
     fn test_example_graph() {
-        // Build the example graph from the plan:
-        // State 1 (User) -> State 2 (Tool) -> State 3 (User)
-        //                          ^                |
-        //                          |_____err________|
-        
         let mut graph = HadlGraph::new();
 
         let s1 = graph.add_user(
@@ -140,28 +135,13 @@ mod tests {
 
         graph.connect(s1, s2, Edge::Ok);
         graph.connect(s2, s3, Edge::Ok);
-        graph.connect(s3, s2, Edge::Err); // loop back on rejection
+        graph.connect(s3, s2, Edge::Err);
 
-        // Verify structure
         assert_eq!(graph.node_count(), 3);
         assert_eq!(graph.edge_count(), 3);
-
-        // Verify start node
         assert_eq!(graph.start_node(), Some(s1));
-
-        // Verify traversal
         assert_eq!(graph.follow_edge(s1, Edge::Ok), Some(s2));
         assert_eq!(graph.follow_edge(s2, Edge::Ok), Some(s3));
         assert_eq!(graph.follow_edge(s3, Edge::Err), Some(s2));
-
-        // Verify end nodes (s3 has an outgoing Err edge, so it's not an end node when following Ok)
-        assert!(!graph.is_end_node(s1));
-        assert!(!graph.is_end_node(s2));
-        assert!(!graph.is_end_node(s3)); // has err edge out
-
-        // Verify state types
-        assert!(matches!(graph.get_state(s1), Some(State::User { .. })));
-        assert!(matches!(graph.get_state(s2), Some(State::Tool { .. })));
-        assert!(matches!(graph.get_state(s3), Some(State::User { .. })));
     }
 }

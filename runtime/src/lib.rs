@@ -1,13 +1,14 @@
 //! Runtime engine for executing HADL graphs.
 
-use crate::graph::{Edge, HadlGraph, State};
 use copilot_sdk::{Client, CopilotError, SessionConfig, SessionEventData, Tool, ToolResultObject};
+use graph::{Edge, HadlGraph, State};
 use jsonschema::JSONSchema;
 use petgraph::graph::NodeIndex;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::mpsc;
+use types::RuntimeEvent;
 
 /// Errors that can occur during HADL runtime execution.
 #[derive(Debug, Error)]
@@ -18,37 +19,42 @@ pub enum RuntimeError {
     InvalidNode,
     #[error("JSON schema validation failed: {0}")]
     SchemaValidation(String),
+    #[error("Input error: {0}")]
+    Input(String),
     #[error("Copilot SDK error: {0}")]
     CopilotSdk(#[from] CopilotError),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }
 
-/// Events emitted during runtime execution for the dashboard.
-#[derive(Debug, Clone)]
-pub enum RuntimeEvent {
-    /// Runtime started execution.
-    Started,
-    /// Moved to a new node.
-    NodeEntered(NodeIndex),
-    /// Waiting for user input with the given prompt.
-    UserPrompt(String),
-    /// User provided input.
-    UserInput(JsonValue),
-    /// Tool is being executed.
-    ToolExecuting(String),
-    /// Tool execution completed.
-    ToolComplete(JsonValue),
-    /// Reasoning/thinking text from Copilot (streaming delta).
-    ReasoningDelta(String),
-    /// Complete reasoning block.
-    Reasoning(String),
-    /// Assistant message delta (streaming).
-    AssistantDelta(String),
-    /// Execution completed successfully.
-    Completed(JsonValue),
-    /// Execution encountered an error.
-    Error(String),
+impl RuntimeError {
+    /// Returns the state index where this error occurred, if known.
+    pub fn state(&self) -> Option<usize> {
+        None // Base errors don't have state context
+    }
+}
+
+/// Wrapper that attaches state context to a RuntimeError.
+#[derive(Debug, Error)]
+#[error("{inner}")]
+pub struct StatefulError {
+    #[source]
+    inner: RuntimeError,
+    state: Option<usize>,
+}
+
+impl StatefulError {
+    pub fn new(inner: RuntimeError, state: Option<usize>) -> Self {
+        Self { inner, state }
+    }
+
+    pub fn state(&self) -> Option<usize> {
+        self.state
+    }
+
+    pub fn inner(&self) -> &RuntimeError {
+        &self.inner
+    }
 }
 
 /// Input provider trait for user interactions.
@@ -68,7 +74,7 @@ impl InputProvider for StdinInput {
         let mut input = String::new();
         std::io::stdin()
             .read_line(&mut input)
-            .map_err(|e| RuntimeError::SchemaValidation(e.to_string()))?;
+            .map_err(|e| RuntimeError::Input(e.to_string()))?;
         Ok(input.trim().to_string())
     }
 }
@@ -121,47 +127,51 @@ impl HadlRuntime {
         &mut self,
         input_provider: &I,
         client: &Client,
-    ) -> Result<JsonValue, RuntimeError> {
+    ) -> Result<JsonValue, StatefulError> {
         self.emit(RuntimeEvent::Started);
 
-        // Find start node
-        let start = self.graph.start_node().ok_or(RuntimeError::NoStartNode)?;
+        let start = self.graph.start_node().ok_or_else(|| StatefulError::new(RuntimeError::NoStartNode, None))?;
         self.current_node = Some(start);
         self.emit(RuntimeEvent::NodeEntered(start));
 
         loop {
-            let node = self.current_node.ok_or(RuntimeError::InvalidNode)?;
-            let state = self.graph.get_state(node).ok_or(RuntimeError::InvalidNode)?;
+            let node = self.current_node.ok_or_else(|| StatefulError::new(RuntimeError::InvalidNode, None))?;
+            let current_state = Some(node.index());
+            let state = self
+                .graph
+                .get_state(node)
+                .ok_or_else(|| StatefulError::new(RuntimeError::InvalidNode, current_state))?;
 
-            let (result, edge) = match state.clone() {
+            let result = match state.clone() {
                 State::User { prompt, schema } => {
-                    self.execute_user_state(&prompt, &schema, input_provider).await?
+                    self.execute_user_state(node, &prompt, &schema, input_provider)
+                        .await
                 }
                 State::Tool { description, schema } => {
-                    self.execute_tool_state(&description, &schema, client).await?
+                    self.execute_tool_state(&description, &schema, client)
+                        .await
                 }
             };
 
-            // Store result in context
+            let (result, edge) = result.map_err(|e| StatefulError::new(e, current_state))?;
+
             if let JsonValue::Object(ref mut map) = self.context {
                 map.insert(format!("node_{}", node.index()), result.clone());
             }
 
-            // Check if this is an end node (no outgoing edge of the type we need)
             if let Some(next) = self.graph.follow_edge(node, edge) {
                 self.current_node = Some(next);
                 self.emit(RuntimeEvent::NodeEntered(next));
             } else {
-                // No edge to follow - we're done
                 self.emit(RuntimeEvent::Completed(result.clone()));
                 return Ok(result);
             }
         }
     }
 
-    /// Execute a User state: prompt once, validate, return Ok/Err edge.
     async fn execute_user_state<I: InputProvider>(
         &self,
+        node: NodeIndex,
         prompt: &str,
         schema: &JsonValue,
         input_provider: &I,
@@ -170,13 +180,10 @@ impl HadlRuntime {
 
         let input = input_provider.prompt(prompt).await?;
 
-        // Parse input as JSON, or wrap string
         let value: JsonValue = serde_json::from_str(&input).unwrap_or_else(|_| {
-            // If schema expects a string, wrap the input
             if schema.get("type") == Some(&JsonValue::String("string".to_string())) {
                 JsonValue::String(input.clone())
             } else if schema.get("type") == Some(&JsonValue::String("boolean".to_string())) {
-                // Handle boolean parsing
                 match input.to_lowercase().as_str() {
                     "true" | "yes" | "y" | "1" => JsonValue::Bool(true),
                     "false" | "no" | "n" | "0" => JsonValue::Bool(false),
@@ -187,17 +194,29 @@ impl HadlRuntime {
             }
         });
 
-        // Validate against schema
         let compiled = JSONSchema::compile(schema)
             .map_err(|e| RuntimeError::SchemaValidation(e.to_string()))?;
 
         if compiled.is_valid(&value) {
             self.emit(RuntimeEvent::UserInput(value.clone()));
-            // For boolean, determine edge based on value
-            let edge = if let JsonValue::Bool(b) = &value {
-                if *b { Edge::Ok } else { Edge::Err }
-            } else {
-                Edge::Ok
+            
+            // Check if this node has an Err edge (making it a choice/confirmation node)
+            let has_err_edge = self.graph.follow_edge(node, Edge::Err).is_some();
+            
+            let edge = match &value {
+                JsonValue::Bool(b) => {
+                    if *b { Edge::Ok } else { Edge::Err }
+                }
+                JsonValue::String(s) if has_err_edge => {
+                    // Only apply confirmation logic if this node has an Err edge
+                    let lower = s.to_lowercase();
+                    if lower == "yes" || lower == "ok" || lower == "y" || lower == "true" {
+                        Edge::Ok
+                    } else {
+                        Edge::Err
+                    }
+                }
+                _ => Edge::Ok,
             };
             Ok((value, edge))
         } else {
@@ -208,7 +227,6 @@ impl HadlRuntime {
         }
     }
 
-    /// Execute a Tool state: invoke Copilot SDK with tool definition.
     async fn execute_tool_state(
         &self,
         description: &str,
@@ -217,12 +235,10 @@ impl HadlRuntime {
     ) -> Result<(JsonValue, Edge), RuntimeError> {
         self.emit(RuntimeEvent::ToolExecuting(description.to_string()));
 
-        // Create tool definition
         let tool = Tool::new("hadl_tool")
             .description(description)
             .schema(schema.clone());
 
-        // Create session with tool
         let config = SessionConfig {
             tools: vec![tool.clone()],
             ..Default::default()
@@ -230,8 +246,6 @@ impl HadlRuntime {
 
         let session = client.create_session(config).await?;
 
-        // Register a handler that returns the tool arguments as the result
-        let _result_schema = schema.clone();
         let handler: copilot_sdk::ToolHandler = Arc::new(move |_name, args| {
             ToolResultObject::text(serde_json::to_string_pretty(&args).unwrap_or_default())
         });
@@ -240,25 +254,28 @@ impl HadlRuntime {
             .register_tool_with_handler(tool, Some(handler))
             .await;
 
-        // Subscribe to events
         let mut events = session.subscribe();
 
-        // Build prompt from context
         let context_str = serde_json::to_string_pretty(&self.context).unwrap_or_default();
+        let schema_str = serde_json::to_string_pretty(schema).unwrap_or_default();
         let prompt = format!(
-            "Based on this context:\n{}\n\nPlease execute the tool to: {}",
-            context_str, description
+            "Context:\n{}\n\n\
+             Task: {}\n\n\
+             Use the 'hadl_tool' with arguments matching this schema:\n{}\n\n\
+             Focus your reasoning on the task content, not the tool mechanics.",
+            context_str, description, schema_str
         );
 
         session.send(prompt).await?;
 
-        // Collect result
         let mut tool_result: Option<JsonValue> = None;
 
         while let Ok(event) = events.recv().await {
             match &event.data {
                 SessionEventData::AssistantReasoningDelta(reasoning) => {
-                    self.emit(RuntimeEvent::ReasoningDelta(reasoning.delta_content.clone()));
+                    self.emit(RuntimeEvent::ReasoningDelta(
+                        reasoning.delta_content.clone(),
+                    ));
                 }
                 SessionEventData::AssistantReasoning(reasoning) => {
                     self.emit(RuntimeEvent::Reasoning(reasoning.content.clone()));
@@ -267,7 +284,6 @@ impl HadlRuntime {
                     self.emit(RuntimeEvent::AssistantDelta(delta.delta_content.clone()));
                 }
                 SessionEventData::ToolExecutionComplete(tool_data) => {
-                    // Parse tool result - result is Option<ToolResultContent> with content: String
                     if let Some(result_content) = &tool_data.result {
                         let result_str = &result_content.content;
                         if let Ok(parsed) = serde_json::from_str::<JsonValue>(result_str) {
