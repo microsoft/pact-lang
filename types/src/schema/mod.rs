@@ -43,6 +43,7 @@ pub enum SchemaType {
     /// Object type with properties
     Object {
         properties: HashMap<String, SchemaType>,
+        required: Vec<String>,
     },
     /// Recursive self-reference for recursive types (uses "$ref" in JSON)
     Ref,
@@ -94,9 +95,14 @@ impl SchemaType {
         SchemaType::Array { items: Box::new(items), min_items, max_items }
     }
 
-    /// Create an object type with properties.
+    /// Create an object type with properties (no required fields).
     pub fn object(properties: HashMap<String, SchemaType>) -> Self {
-        SchemaType::Object { properties }
+        SchemaType::Object { properties, required: Vec::new() }
+    }
+
+    /// Create an object type with properties and required fields.
+    pub fn object_with_required(properties: HashMap<String, SchemaType>, required: Vec<String>) -> Self {
+        SchemaType::Object { properties, required }
     }
 
     /// Create an enum type with allowed string values.
@@ -251,11 +257,20 @@ impl SchemaType {
                 }
                 Ok(())
             }
-            SchemaType::Object { properties } => {
+            SchemaType::Object { properties, required } => {
                 let obj = inner.as_object().ok_or_else(|| ValidationError::TypeMismatch {
                     expected: "object".to_string(),
                     found: value_type_name(inner),
                 })?;
+                // Check required fields
+                for req in required {
+                    if !obj.contains_key(req) {
+                        return Err(ValidationError::TypeMismatch {
+                            expected: format!("object with required field '{}'", req),
+                            found: "object missing required field".to_string(),
+                        });
+                    }
+                }
                 for (key, schema) in properties {
                     if let Some(v) = obj.get(key) {
                         schema.validate(&Value::from(v.clone())).map_err(|e| ValidationError::ObjectProperty {
@@ -263,7 +278,6 @@ impl SchemaType {
                             error: Box::new(e),
                         })?;
                     }
-                    // Missing properties are allowed (no "required" field)
                 }
                 Ok(())
             }
@@ -318,7 +332,7 @@ impl PartialOrd for SchemaType {
         }
 
         // Object subtyping: width and depth
-        if let (SchemaType::Object { properties: props_a }, SchemaType::Object { properties: props_b }) = (self, other) {
+        if let (SchemaType::Object { properties: props_a, .. }, SchemaType::Object { properties: props_b, .. }) = (self, other) {
             // Check if A is a subtype of B (A has all properties of B with compatible types)
             let a_subtypes_b = props_b.iter().all(|(key, schema_b)| {
                 props_a.get(key).map_or(false, |schema_a| {
@@ -425,15 +439,19 @@ impl From<SchemaType> for JsonValue {
                 }
                 obj
             }
-            SchemaType::Object { properties } => {
+            SchemaType::Object { properties, required } => {
                 let props: serde_json::Map<String, JsonValue> = properties
                     .into_iter()
                     .map(|(k, v)| (k, JsonValue::from(v)))
                     .collect();
-                serde_json::json!({
+                let mut obj = serde_json::json!({
                     "type": "object",
                     "properties": props
-                })
+                });
+                if !required.is_empty() {
+                    obj["required"] = serde_json::json!(required);
+                }
+                obj
             }
             SchemaType::Ref => serde_json::json!({"$ref": "#"}),
             SchemaType::Enum(values) => serde_json::json!({"enum": values}),
@@ -506,7 +524,11 @@ impl TryFrom<JsonValue> for SchemaType {
                     })
                     .transpose()?
                     .unwrap_or_default();
-                Ok(SchemaType::Object { properties: props })
+                let required = obj.get("required")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                Ok(SchemaType::Object { properties: props, required })
             }
             _ => Err(format!("Unknown type: {}", type_str)),
         }
@@ -560,7 +582,18 @@ pub fn meta_schema() -> SchemaType {
     properties.insert(
         "properties".to_string(),
         SchemaType::Object { 
-            properties: HashMap::new()
+            properties: HashMap::new(),
+            required: Vec::new(),
+        },
+    );
+    
+    // "required" field - array of required property names
+    properties.insert(
+        "required".to_string(),
+        SchemaType::Array {
+            items: Box::new(SchemaType::string()),
+            min_items: None,
+            max_items: None,
         },
     );
     
@@ -579,7 +612,7 @@ pub fn meta_schema() -> SchemaType {
     // "items" field for array schemas - itself a schema (recursive)
     properties.insert(
         "items".to_string(),
-        SchemaType::Object { properties: HashMap::new() }, // Simplified: accepts any schema object
+        SchemaType::Object { properties: HashMap::new(), required: Vec::new() }, // Simplified: accepts any schema object
     );
     
     // Special markers
@@ -595,7 +628,7 @@ pub fn meta_schema() -> SchemaType {
         },
     );
     
-    SchemaType::Object { properties }
+    SchemaType::Object { properties, required: vec!["type".to_string()] }
 }
 
 #[cfg(test)]

@@ -1,9 +1,12 @@
 //! Node state types for HADL graphs.
 
+use serde::{Deserialize, Serialize};
+
 use crate::schema::SchemaType;
 
 /// A node state in the HADL graph.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub enum State {
     /// Prompts the user for input and validates against a JSON schema.
     User {

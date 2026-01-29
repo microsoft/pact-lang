@@ -31,11 +31,15 @@ Launches the full interactive TUI dashboard with:
 - Interactive input prompts
 
 ```bash
-hadl tui
+# Run with the example graph
+hadl tui examples/schema.json
 
 # With JSON logging
-hadl tui -l session.json
+hadl tui examples/schema.json -l session.json
 ```
+
+**Arguments:**
+- `<GRAPH>` — Graph file (JSON)
 
 **Options:**
 - `-l, --log <FILE>` — JSON log file for session recording
@@ -46,17 +50,20 @@ Runs the graph in headless mode (no TUI).
 
 ```bash
 # Interactive stdin prompts
-hadl run
+hadl run examples/schema.json
 
 # With transcript file (automated input)
-hadl run -i transcript.txt
+hadl run examples/schema.json -i transcript.txt
 
 # With JSON logging
-hadl run -l session.json
+hadl run examples/schema.json -l session.json
 
 # Combined: transcript input with logging
-hadl run -i transcript.txt -l session.json
+hadl run examples/schema.json -i transcript.txt -l session.json
 ```
+
+**Arguments:**
+- `<GRAPH>` — Graph file (JSON)
 
 **Options:**
 - `-i, --input <FILE>` — Transcript file with newline-separated user inputs
@@ -110,14 +117,14 @@ The CLI implements these input providers:
 
 ```bash
 # Run with TUI and log the session
-$ hadl tui -l session.json
+$ hadl tui examples/schema.json -l session.json
 
 # Run headless with manual input
-$ hadl run
+$ hadl run examples/schema.json
 What data schema are we building today?
 > A user profile with name and email
 
 # Run with pre-recorded inputs and logging
 $ echo -e "user profile\nyes" > inputs.txt
-$ hadl run -i inputs.txt -l session.json
+$ hadl run examples/schema.json -i inputs.txt -l session.json
 ```

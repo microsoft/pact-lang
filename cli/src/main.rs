@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use crossterm::event::{self as crossterm_event, Event as CrosstermEvent, KeyCode, KeyEventKind};
 use dashboard::{init_terminal, restore_terminal, HadlDashboard};
-use graph::{Edge, HadlGraph, SchemaType};
+use graph::HadlGraph;
 use runtime::{HadlRuntime, InputProvider, RuntimeError};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -27,12 +27,16 @@ struct Cli {
 enum Commands {
     /// Run with interactive TUI dashboard
     Tui {
+        /// Graph file (JSON)
+        graph: PathBuf,
         /// Log file for JSON output
         #[arg(short, long)]
         log: Option<PathBuf>,
     },
     /// Run without TUI (headless mode)
     Run {
+        /// Graph file (JSON)
+        graph: PathBuf,
         /// Transcript file with newline-separated user inputs
         #[arg(short, long)]
         input: Option<PathBuf>,
@@ -168,15 +172,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Tui { log } => run_tui(log).await,
-        Commands::Run { input, log } => run_headless(input, log).await,
+        Commands::Tui { graph, log } => run_tui(graph, log).await,
+        Commands::Run { graph, input, log } => run_headless(graph, input, log).await,
     }
 }
 
-async fn run_tui(log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+/// Load a graph from a JSON file.
+fn load_graph(path: &PathBuf) -> Result<HadlGraph, Box<dyn std::error::Error>> {
+    let file = std::fs::File::open(path)?;
+    let graph: HadlGraph = serde_json::from_reader(file)?;
+    Ok(graph)
+}
+
+async fn run_tui(graph_file: PathBuf, log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let logger: Option<Arc<JsonLogger>> = log_file.map(|p| Arc::new(JsonLogger::new(p)));
 
-    let result = run_tui_inner(logger.clone()).await;
+    let result = run_tui_inner(graph_file, logger.clone()).await;
 
     // Log any error before writing log file
     if let Err(ref e) = result {
@@ -195,9 +206,9 @@ async fn run_tui(log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Er
     result
 }
 
-async fn run_tui_inner(logger: Option<Arc<JsonLogger>>) -> Result<(), Box<dyn std::error::Error>> {
-    let graph = build_example_graph();
-    let graph_for_display = build_example_graph();
+async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>) -> Result<(), Box<dyn std::error::Error>> {
+    let graph = load_graph(&graph_file)?;
+    let graph_for_display = load_graph(&graph_file)?;
 
     let mut runtime = HadlRuntime::new(graph);
     let mut event_rx = runtime.subscribe();
@@ -256,8 +267,8 @@ async fn run_tui_inner(logger: Option<Arc<JsonLogger>>) -> Result<(), Box<dyn st
     result
 }
 
-async fn run_headless(input_file: Option<PathBuf>, log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let graph = build_example_graph();
+async fn run_headless(graph_file: PathBuf, input_file: Option<PathBuf>, log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let graph = load_graph(&graph_file)?;
     let mut runtime = HadlRuntime::new(graph);
     let mut event_rx = runtime.subscribe();
 
@@ -372,33 +383,6 @@ async fn log_event(logger: &JsonLogger, event: &RuntimeEvent, current_state: &mu
         }
         _ => {}
     }
-}
-
-fn build_example_graph() -> HadlGraph {
-    let mut graph = HadlGraph::new();
-
-    let s1 = graph.add_user(
-        "What data schema are we building today?",
-        SchemaType::string(),
-    );
-    
-    // The tool should output a valid JSON Schema with type and properties fields
-    let s2 = graph.add_tool(
-        "Create a JSON schema for the user's data structure. The schema MUST include 'type' and 'properties' fields defining each field's name and type.",
-        types::schema::meta_schema(),
-    );
-    
-    // Accept string feedback: "yes"/"ok" to confirm, anything else is feedback for retry
-    let s3 = graph.add_user(
-        "Does this look ok? (yes to confirm, or provide feedback)",
-        SchemaType::string(),
-    );
-
-    graph.connect(s1, s2, Edge::Ok);
-    graph.connect(s2, s3, Edge::Ok);
-    graph.connect(s3, s2, Edge::Err);
-
-    graph
 }
 
 async fn run_tui_event_loop(

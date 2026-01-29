@@ -1,0 +1,99 @@
+{
+  "starting_state": 0,
+  "states": [
+    {
+      "id": 0,
+      "type": "user",
+      "prompt": "What kind of agentic workflow do you want to create today?",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "id": 1,
+      "type": "tool",
+      "description": "Generate a HADL workflow graph as JSON based on the user's description. The output MUST be a valid HADL graph with: 'starting_state' (integer index of entry node), 'states' (array of state objects with id, type user|tool, prompt or description, and schema), and 'edges' (array of {from, to, edge: ok|err}). Each state needs an 'id' (integer), 'type' (user or tool), and either 'prompt' (for user states) or 'description' (for tool states), plus a 'schema' defining the expected output type.",
+      "schema": {
+        "type": "object",
+        "required": ["states"],
+        "properties": {
+          "starting_state": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "type", "schema"],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "type": {
+                  "enum": ["user", "tool"]
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["from", "to", "edge"],
+              "properties": {
+                "from": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "to": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "edge": {
+                  "enum": ["ok", "err"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "user",
+      "prompt": "Here is the generated workflow. Does this look ok? (type 'yes' to confirm and save, or provide feedback for changes)",
+      "schema": {
+        "type": "string"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "edge": "ok"
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "edge": "ok"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "edge": "err"
+    }
+  ]
+}

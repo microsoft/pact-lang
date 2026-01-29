@@ -209,7 +209,7 @@ fn infer_schema_from_json(value: &serde_json::Value) -> Result<SchemaType, Infer
             for (key, val) in obj {
                 properties.insert(key.clone(), infer_schema_from_json(val)?);
             }
-            Ok(SchemaType::Object { properties })
+            Ok(SchemaType::Object { properties, required: Vec::new() })
         }
     }
 }

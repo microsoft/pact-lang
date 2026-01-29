@@ -55,7 +55,7 @@ fn arb_schema_type(depth: usize) -> impl Strategy<Value = SchemaType> {
             }),
             // Object with 0-2 properties (recursive)
             prop::collection::hash_map("[a-z]{1,3}", arb_schema_type(depth - 1), 0..3)
-                .prop_map(|props| SchemaType::Object { properties: props }),
+                .prop_map(|props| SchemaType::Object { properties: props, required: Vec::new() }),
         ]
         .boxed()
     }
@@ -69,7 +69,7 @@ fn arb_schema() -> impl Strategy<Value = SchemaType> {
 /// Strategy for generating object schemas specifically (for TOP element tests).
 fn arb_object_schema() -> impl Strategy<Value = SchemaType> {
     prop::collection::hash_map("[a-z]{1,3}", arb_schema_type(1), 0..4)
-        .prop_map(|props| SchemaType::Object { properties: props })
+        .prop_map(|props| SchemaType::Object { properties: props, required: Vec::new() })
 }
 
 mod subtyping_laws {
@@ -143,7 +143,7 @@ mod top_element {
     /// Empty object is TOP: all objects are subtypes of Object({}).
     #[proptest]
     fn empty_object_is_top(#[strategy(arb_object_schema())] obj: SchemaType) {
-        let top = SchemaType::Object { properties: HashMap::new() };
+        let top = SchemaType::Object { properties: HashMap::new(), required: Vec::new() };
         
         assert!(
             obj <= top,
@@ -155,7 +155,7 @@ mod top_element {
     /// TOP is unique: if x is supertype of all objects, then x = Object({}).
     #[test]
     fn top_is_unique() {
-        let top = SchemaType::Object { properties: HashMap::new() };
+        let top = SchemaType::Object { properties: HashMap::new(), required: Vec::new() };
         
         // TOP is a subtype of itself (reflexivity)
         assert!(top <= top);
@@ -163,7 +163,7 @@ mod top_element {
         // Any object with properties is NOT a supertype of TOP
         let mut props = HashMap::new();
         props.insert("a".to_string(), SchemaType::Null);
-        let with_props = SchemaType::Object { properties: props };
+        let with_props = SchemaType::Object { properties: props, required: Vec::new() };
         
         assert!(!(top <= with_props), "TOP should not be subtype of object with required properties");
     }
@@ -229,11 +229,11 @@ mod object_covariance {
         if a <= b {
             let mut props_a = HashMap::new();
             props_a.insert(key.clone(), a.clone());
-            let obj_a = SchemaType::Object { properties: props_a };
+            let obj_a = SchemaType::Object { properties: props_a, required: Vec::new() };
             
             let mut props_b = HashMap::new();
             props_b.insert(key.clone(), b.clone());
-            let obj_b = SchemaType::Object { properties: props_b };
+            let obj_b = SchemaType::Object { properties: props_b, required: Vec::new() };
             
             assert!(
                 obj_a <= obj_b,
@@ -253,8 +253,8 @@ mod object_covariance {
         wide.insert("a".to_string(), SchemaType::Null);
         wide.insert("b".to_string(), SchemaType::Boolean);
         
-        let obj_narrow = SchemaType::Object { properties: narrow };
-        let obj_wide = SchemaType::Object { properties: wide };
+        let obj_narrow = SchemaType::Object { properties: narrow, required: Vec::new() };
+        let obj_wide = SchemaType::Object { properties: wide, required: Vec::new() };
         
         // More properties = more specific = subtype
         assert!(obj_wide <= obj_narrow, "Object with more properties should be subtype");

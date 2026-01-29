@@ -1,0 +1,92 @@
+{
+  "starting_state": 0,
+  "states": [
+    {
+      "id": 0,
+      "type": "user",
+      "prompt": "What data schema are we building today?",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "id": 1,
+      "type": "tool",
+      "description": "Create a JSON schema for the user's data structure. The schema MUST include 'type' and 'properties' fields defining each field's name and type.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "enum": ["null", "boolean", "integer", "number", "string", "array", "object"]
+          },
+          "properties": {
+            "type": "object"
+          },
+          "minimum": {
+            "type": "number"
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "minLength": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxLength": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "minItems": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxItems": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "object"
+          },
+          "$ref": {
+            "type": "string"
+          },
+          "enum": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "user",
+      "prompt": "Does this look ok? (yes to confirm, or provide feedback)",
+      "schema": {
+        "type": "string"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "edge": "ok"
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "edge": "ok"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "edge": "err"
+    }
+  ]
+}

@@ -188,3 +188,95 @@ mod complex_graphs {
         assert!(matches!(graph.get_state(result).unwrap(), State::User { .. }));
     }
 }
+
+mod serialization {
+    use super::*;
+    use types::HasSchema;
+
+    #[test]
+    fn serialize_empty_graph() {
+        let graph = HadlGraph::new();
+        let json = serde_json::to_value(&graph).unwrap();
+        
+        assert!(json["starting_state"].is_null());
+        assert!(json["states"].is_array());
+        assert!(json["edges"].is_array());
+        assert_eq!(json["states"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn serialize_simple_graph() {
+        let mut graph = HadlGraph::new();
+        let s1 = graph.add_user("Hello", SchemaType::string());
+        let s2 = graph.add_tool("Process", SchemaType::Boolean);
+        graph.connect(s1, s2, Edge::Ok);
+        
+        let json = serde_json::to_value(&graph).unwrap();
+        
+        assert_eq!(json["starting_state"], 0);
+        assert_eq!(json["states"].as_array().unwrap().len(), 2);
+        assert_eq!(json["edges"].as_array().unwrap().len(), 1);
+        
+        // Check state has id
+        assert_eq!(json["states"][0]["id"], 0);
+        assert_eq!(json["states"][1]["id"], 1);
+        
+        // Check edge references
+        assert_eq!(json["edges"][0]["from"], 0);
+        assert_eq!(json["edges"][0]["to"], 1);
+        assert_eq!(json["edges"][0]["edge"], "ok");
+    }
+
+    #[test]
+    fn roundtrip_simple_graph() {
+        let mut graph = HadlGraph::new();
+        let s1 = graph.add_user("Enter name", SchemaType::string());
+        let s2 = graph.add_tool("Greet", SchemaType::string());
+        graph.connect(s1, s2, Edge::Ok);
+        
+        let json = serde_json::to_string(&graph).unwrap();
+        let restored: HadlGraph = serde_json::from_str(&json).unwrap();
+        
+        assert_eq!(restored.node_count(), 2);
+        assert_eq!(restored.edge_count(), 1);
+        assert!(restored.start_node().is_some());
+    }
+
+    #[test]
+    fn roundtrip_complex_graph() {
+        let mut graph = HadlGraph::new();
+        let s1 = graph.add_user("Question", SchemaType::Boolean);
+        let s2 = graph.add_tool("Process true", SchemaType::string());
+        let s3 = graph.add_tool("Process false", SchemaType::string());
+        let s4 = graph.add_user("Done", SchemaType::string());
+        
+        graph.connect(s1, s2, Edge::Ok);
+        graph.connect(s1, s3, Edge::Err);
+        graph.connect(s2, s4, Edge::Ok);
+        graph.connect(s3, s4, Edge::Ok);
+        
+        let json = serde_json::to_string(&graph).unwrap();
+        let restored: HadlGraph = serde_json::from_str(&json).unwrap();
+        
+        assert_eq!(restored.node_count(), 4);
+        assert_eq!(restored.edge_count(), 4);
+    }
+
+    #[test]
+    fn has_schema_infer() {
+        let graph = HadlGraph::new();
+        let schema = graph.infer().unwrap();
+        
+        // Should return the graph meta-schema (an Object)
+        assert!(matches!(schema, SchemaType::Object { .. }));
+    }
+
+    #[test]
+    fn has_schema_validate() {
+        let mut graph = HadlGraph::new();
+        graph.add_user("Test", SchemaType::string());
+        
+        let schema = graph::graph_meta_schema();
+        assert!(graph.validate(&schema).is_ok());
+    }
+}
