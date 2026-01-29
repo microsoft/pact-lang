@@ -14,6 +14,8 @@ This crate provides a terminal user interface for visualizing HADL graph executi
 |------|-------------|
 | `HadlDashboard` | Main dashboard component for TUI rendering |
 | `DashboardState` | Internal state for the dashboard |
+| `LogEntry` | A styled log entry with type and content |
+| `LogEntryType` | Enum for styling log entries (System, Node, Thought, Tool, Result, User, Error, Completed) |
 
 ### Functions
 
@@ -70,14 +72,14 @@ dashboard.is_completed() -> bool
 
 ```rust
 use dashboard::{HadlDashboard, init_terminal, restore_terminal};
-use dashboard_event::RuntimeEvent;
+use types::RuntimeEvent;
 use graph::HadlGraph;
 
 let mut terminal = init_terminal()?;
 let mut dashboard = HadlDashboard::new();
 
 // Handle events from runtime
-dashboard.handle_event(RuntimeEvent::Started);
+dashboard.handle_event(RuntimeEvent::Reasoning { text: "Thinking...".into() });
 
 // Render
 terminal.draw(|frame| {

@@ -1,38 +1,16 @@
 //! Runtime engine for executing HADL graphs.
 
-use copilot_sdk::{Client, CopilotError, SessionConfig, SessionEventData, Tool, ToolResultObject};
-use graph::{Edge, HadlGraph, State};
-use jsonschema::JSONSchema;
+use copilot_sdk::{Client, SessionConfig, SessionEventData, Tool, ToolResultObject};
+use graph::{Edge, HadlGraph, SchemaType, State};
 use petgraph::graph::NodeIndex;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use types::RuntimeEvent;
+use types::{RuntimeEvent, Value};
 
-/// Errors that can occur during HADL runtime execution.
-#[derive(Debug, Error)]
-pub enum RuntimeError {
-    #[error("Graph has no start node")]
-    NoStartNode,
-    #[error("Invalid node index")]
-    InvalidNode,
-    #[error("JSON schema validation failed: {0}")]
-    SchemaValidation(String),
-    #[error("Input error: {0}")]
-    Input(String),
-    #[error("Copilot SDK error: {0}")]
-    CopilotSdk(#[from] CopilotError),
-    #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
-}
-
-impl RuntimeError {
-    /// Returns the state index where this error occurred, if known.
-    pub fn state(&self) -> Option<usize> {
-        None // Base errors don't have state context
-    }
-}
+// Re-export RuntimeError for backward compatibility
+pub use types::RuntimeError;
 
 /// Wrapper that attaches state context to a RuntimeError.
 #[derive(Debug, Error)]
@@ -83,7 +61,7 @@ impl InputProvider for StdinInput {
 pub struct HadlRuntime {
     graph: HadlGraph,
     current_node: Option<NodeIndex>,
-    context: JsonValue,
+    context: Value,
     event_tx: Option<mpsc::UnboundedSender<RuntimeEvent>>,
 }
 
@@ -93,7 +71,7 @@ impl HadlRuntime {
         Self {
             graph,
             current_node: None,
-            context: JsonValue::Object(serde_json::Map::new()),
+            context: Value::object(std::collections::HashMap::new()),
             event_tx: None,
         }
     }
@@ -127,7 +105,7 @@ impl HadlRuntime {
         &mut self,
         input_provider: &I,
         client: &Client,
-    ) -> Result<JsonValue, StatefulError> {
+    ) -> Result<Value, StatefulError> {
         self.emit(RuntimeEvent::Started);
 
         let start = self.graph.start_node().ok_or_else(|| StatefulError::new(RuntimeError::NoStartNode, None))?;
@@ -155,8 +133,10 @@ impl HadlRuntime {
 
             let (result, edge) = result.map_err(|e| StatefulError::new(e, current_state))?;
 
-            if let JsonValue::Object(ref mut map) = self.context {
-                map.insert(format!("node_{}", node.index()), result.clone());
+            // Update context with the result
+            if let serde_json::Value::Object(ref mut map) = self.context.inner().clone() {
+                map.insert(format!("node_{}", node.index()), result.clone().into_inner());
+                self.context = Value::new(serde_json::Value::Object(map.clone()));
             }
 
             if let Some(next) = self.graph.follow_edge(node, edge) {
@@ -173,78 +153,82 @@ impl HadlRuntime {
         &self,
         node: NodeIndex,
         prompt: &str,
-        schema: &JsonValue,
+        schema: &SchemaType,
         input_provider: &I,
-    ) -> Result<(JsonValue, Edge), RuntimeError> {
+    ) -> Result<(Value, Edge), RuntimeError> {
         self.emit(RuntimeEvent::UserPrompt(prompt.to_string()));
 
         let input = input_provider.prompt(prompt).await?;
 
-        let value: JsonValue = serde_json::from_str(&input).unwrap_or_else(|_| {
-            if schema.get("type") == Some(&JsonValue::String("string".to_string())) {
-                JsonValue::String(input.clone())
-            } else if schema.get("type") == Some(&JsonValue::String("boolean".to_string())) {
-                match input.to_lowercase().as_str() {
-                    "true" | "yes" | "y" | "1" => JsonValue::Bool(true),
-                    "false" | "no" | "n" | "0" => JsonValue::Bool(false),
-                    _ => JsonValue::String(input.clone()),
+        let json_value: JsonValue = serde_json::from_str(&input).unwrap_or_else(|_| {
+            match schema {
+                SchemaType::String { .. } => JsonValue::String(input.clone()),
+                SchemaType::Boolean => {
+                    match input.to_lowercase().as_str() {
+                        "true" | "yes" | "y" | "1" => JsonValue::Bool(true),
+                        "false" | "no" | "n" | "0" => JsonValue::Bool(false),
+                        _ => JsonValue::String(input.clone()),
+                    }
                 }
-            } else {
-                JsonValue::String(input.clone())
+                _ => JsonValue::String(input.clone()),
             }
         });
 
-        let compiled = JSONSchema::compile(schema)
-            .map_err(|e| RuntimeError::SchemaValidation(e.to_string()))?;
+        let value = Value::new(json_value);
 
-        if compiled.is_valid(&value) {
-            self.emit(RuntimeEvent::UserInput(value.clone()));
-            
-            // Check if this node has an Err edge (making it a choice/confirmation node)
-            let has_err_edge = self.graph.follow_edge(node, Edge::Err).is_some();
-            
-            let edge = match &value {
-                JsonValue::Bool(b) => {
-                    if *b { Edge::Ok } else { Edge::Err }
-                }
-                JsonValue::String(s) if has_err_edge => {
-                    // Only apply confirmation logic if this node has an Err edge
-                    let lower = s.to_lowercase();
-                    if lower == "yes" || lower == "ok" || lower == "y" || lower == "true" {
-                        Edge::Ok
-                    } else {
-                        Edge::Err
+        match value.validate(schema) {
+            Ok(()) => {
+                self.emit(RuntimeEvent::UserInput(value.clone()));
+                
+                // Check if this node has an Err edge (making it a choice/confirmation node)
+                let has_err_edge = self.graph.follow_edge(node, Edge::Err).is_some();
+                
+                let edge = match value.inner() {
+                    JsonValue::Bool(b) => {
+                        if *b { Edge::Ok } else { Edge::Err }
                     }
-                }
-                _ => Edge::Ok,
-            };
-            Ok((value, edge))
-        } else {
-            self.emit(RuntimeEvent::Error(
-                "Input does not match expected schema.".to_string(),
-            ));
-            Ok((value, Edge::Err))
+                    JsonValue::String(s) if has_err_edge => {
+                        // Only apply confirmation logic if this node has an Err edge
+                        let lower = s.to_lowercase();
+                        if lower == "yes" || lower == "ok" || lower == "y" || lower == "true" {
+                            Edge::Ok
+                        } else {
+                            Edge::Err
+                        }
+                    }
+                    _ => Edge::Ok,
+                };
+                Ok((value, edge))
+            }
+            Err(e) => {
+                self.emit(RuntimeEvent::Error(e.to_string()));
+                Ok((value, Edge::Err))
+            }
         }
     }
 
     async fn execute_tool_state(
         &self,
         description: &str,
-        schema: &JsonValue,
+        schema: &SchemaType,
         client: &Client,
-    ) -> Result<(JsonValue, Edge), RuntimeError> {
+    ) -> Result<(Value, Edge), RuntimeError> {
         self.emit(RuntimeEvent::ToolExecuting(description.to_string()));
 
+        // Convert SchemaType to JSON for the Copilot SDK
+        let schema_json: JsonValue = schema.clone().into();
+        
         let tool = Tool::new("hadl_tool")
             .description(description)
-            .schema(schema.clone());
+            .schema(schema_json.clone());
 
         let config = SessionConfig {
             tools: vec![tool.clone()],
             ..Default::default()
         };
 
-        let session = client.create_session(config).await?;
+        let session = client.create_session(config).await
+            .map_err(|e| RuntimeError::CopilotSdk(e.to_string()))?;
 
         let handler: copilot_sdk::ToolHandler = Arc::new(move |_name, args| {
             ToolResultObject::text(serde_json::to_string_pretty(&args).unwrap_or_default())
@@ -257,7 +241,7 @@ impl HadlRuntime {
         let mut events = session.subscribe();
 
         let context_str = serde_json::to_string_pretty(&self.context).unwrap_or_default();
-        let schema_str = serde_json::to_string_pretty(schema).unwrap_or_default();
+        let schema_str = serde_json::to_string_pretty(&schema_json).unwrap_or_default();
         let prompt = format!(
             "Context:\n{}\n\n\
              Task: {}\n\n\
@@ -266,7 +250,8 @@ impl HadlRuntime {
             context_str, description, schema_str
         );
 
-        session.send(prompt).await?;
+        session.send(prompt).await
+            .map_err(|e| RuntimeError::CopilotSdk(e.to_string()))?;
 
         let mut tool_result: Option<JsonValue> = None;
 
@@ -296,13 +281,13 @@ impl HadlRuntime {
                 SessionEventData::SessionIdle(_) => break,
                 SessionEventData::SessionError(err) => {
                     self.emit(RuntimeEvent::Error(err.message.clone()));
-                    return Err(RuntimeError::SchemaValidation(err.message.clone()));
+                    return Err(RuntimeError::CopilotSdk(err.message.clone()));
                 }
                 _ => {}
             }
         }
 
-        let result = tool_result.unwrap_or(JsonValue::Null);
+        let result = Value::new(tool_result.unwrap_or(JsonValue::Null));
         self.emit(RuntimeEvent::ToolComplete(result.clone()));
         Ok((result, Edge::Ok))
     }
@@ -311,7 +296,6 @@ impl HadlRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[allow(dead_code)]
     struct MockInput {
@@ -336,7 +320,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .pop()
-                .ok_or_else(|| RuntimeError::SchemaValidation("No more responses".to_string()))
+                .ok_or_else(|| RuntimeError::Input("No more responses".to_string()))
         }
     }
 
@@ -350,8 +334,8 @@ mod tests {
     #[test]
     fn test_start_node_detection() {
         let mut graph = HadlGraph::new();
-        let s1 = graph.add_user("Test prompt", json!({"type": "string"}));
-        let s2 = graph.add_tool("Test tool", json!({"type": "object"}));
+        let s1 = graph.add_user("Test prompt", SchemaType::string());
+        let s2 = graph.add_tool("Test tool", SchemaType::object(std::collections::HashMap::new()));
         graph.connect(s1, s2, Edge::Ok);
 
         let runtime = HadlRuntime::new(graph);

@@ -17,7 +17,7 @@ use ratatui::{
 };
 use std::collections::HashMap;
 use std::io::{self, stdout};
-use types::{HadlJson, RuntimeEvent};
+use types::RuntimeEvent;
 
 /// Type of log entry for styling purposes.
 #[derive(Debug, Clone)]
@@ -40,11 +40,11 @@ pub struct LogEntry {
 }
 
 impl LogEntry {
-    fn new(entry_type: LogEntryType, content: String) -> Self {
+    pub fn new(entry_type: LogEntryType, content: String) -> Self {
         Self { entry_type, content }
     }
 
-    fn color(&self) -> Color {
+    pub fn color(&self) -> Color {
         match self.entry_type {
             LogEntryType::System => Color::DarkGray,
             LogEntryType::Node => Color::Cyan,
@@ -57,7 +57,7 @@ impl LogEntry {
         }
     }
 
-    fn prefix(&self) -> &'static str {
+    pub fn prefix(&self) -> &'static str {
         match self.entry_type {
             LogEntryType::System => "",
             LogEntryType::Node => "[Node] ",
@@ -128,7 +128,7 @@ impl HadlDashboard {
             RuntimeEvent::UserInput(value) => {
                 self.state.log_entries.push(LogEntry::new(
                     LogEntryType::User,
-                    HadlJson::new(value).to_string(),
+                    value.to_string(),
                 ));
                 self.state.prompt = None;
             }
@@ -141,7 +141,7 @@ impl HadlDashboard {
             RuntimeEvent::ToolComplete(result) => {
                 self.state.log_entries.push(LogEntry::new(
                     LogEntryType::Result,
-                    HadlJson::new(result).to_string(),
+                    result.to_string(),
                 ));
             }
             RuntimeEvent::ReasoningDelta(delta) => {
@@ -167,7 +167,7 @@ impl HadlDashboard {
                 self.state.completed = true;
                 self.state.log_entries.push(LogEntry::new(
                     LogEntryType::Completed,
-                    HadlJson::new(result).to_string(),
+                    result.to_string(),
                 ));
             }
             RuntimeEvent::Error(msg) => {
@@ -390,6 +390,11 @@ impl HadlDashboard {
     pub fn is_completed(&self) -> bool {
         self.state.completed
     }
+
+    /// Get a reference to the dashboard state (for testing).
+    pub fn state(&self) -> &DashboardState {
+        &self.state
+    }
 }
 
 impl Default for HadlDashboard {
@@ -416,7 +421,7 @@ pub fn restore_terminal() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use graph::SchemaType;
 
     #[test]
     fn test_dashboard_creation() {
@@ -440,8 +445,8 @@ mod tests {
     #[test]
     fn test_graph_building() {
         let mut graph = HadlGraph::new();
-        let s1 = graph.add_user("Hello", json!({"type": "string"}));
-        let s2 = graph.add_tool("Do something", json!({"type": "object"}));
+        let s1 = graph.add_user("Hello", SchemaType::string());
+        let s2 = graph.add_tool("Do something", SchemaType::object(std::collections::HashMap::new()));
         graph.connect(s1, s2, Edge::Ok);
 
         let dashboard = HadlDashboard::new();

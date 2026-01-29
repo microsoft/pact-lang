@@ -15,10 +15,11 @@ This crate provides the intermediate representation (IR) for HADL programs as di
 | `HadlGraph` | A directed graph representing a HADL program |
 | `State` | Enum for node states (`User` or `Tool`) |
 | `Edge` | Enum for edge types (`Ok` or `Err`) |
+| `SchemaType` | Strongly-typed JSON Schema ADT (re-exported from types crate) |
 
 ### State Variants
 
-- **`State::User { prompt, schema }`** — Prompts the user for input and validates against a JSON schema
+- **`State::User { prompt, schema }`** — Prompts the user for input and validates against the schema
 - **`State::Tool { description, schema }`** — Invokes a tool via Copilot SDK with the given description and output schema
 
 ### Edge Variants
@@ -31,8 +32,8 @@ This crate provides the intermediate representation (IR) for HADL programs as di
 ```rust
 // Construction
 HadlGraph::new() -> HadlGraph
-graph.add_user(prompt, schema) -> NodeIndex
-graph.add_tool(description, schema) -> NodeIndex
+graph.add_user(prompt, schema: SchemaType) -> NodeIndex
+graph.add_tool(description, schema: SchemaType) -> NodeIndex
 graph.connect(from, to, edge)
 
 // Traversal
@@ -50,13 +51,17 @@ graph.edge_count() -> usize
 ## Example
 
 ```rust
-use graph::{HadlGraph, Edge};
-use serde_json::json;
+use graph::{HadlGraph, Edge, SchemaType};
+use std::collections::HashMap;
 
 let mut graph = HadlGraph::new();
 
-let s1 = graph.add_user("What's your name?", json!({"type": "string"}));
-let s2 = graph.add_tool("Greet the user", json!({"type": "string"}));
+// Create schemas using SchemaType
+let s1 = graph.add_user("What's your name?", SchemaType::string());
+
+let mut props = HashMap::new();
+props.insert("greeting".to_string(), SchemaType::string());
+let s2 = graph.add_tool("Greet the user", SchemaType::object(props));
 
 graph.connect(s1, s2, Edge::Ok);
 ```

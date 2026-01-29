@@ -13,8 +13,10 @@ This crate provides the runtime that executes HADL graph-based programs, integra
 | Type | Description |
 |------|-------------|
 | `HadlRuntime` | The main runtime that executes graph-based programs |
-| `RuntimeError` | Errors that can occur during execution |
+| `RuntimeError` | Errors that can occur during execution (re-exported from types crate) |
+| `StatefulError` | Wrapper that attaches state context to a RuntimeError |
 | `StdinInput` | Simple stdin-based input provider |
+| `Value` | Type-safe JSON value (re-exported from types crate) |
 
 ### Traits
 
@@ -24,14 +26,25 @@ This crate provides the runtime that executes HADL graph-based programs, integra
 
 ### RuntimeError Variants
 
+See `types::RuntimeError` for full documentation.
+
 | Variant | Description |
 |---------|-------------|
 | `NoStartNode` | Graph has no entry point |
 | `InvalidNode` | Invalid node index |
-| `SchemaValidation(String)` | JSON schema validation failed |
+| `SchemaConversion(String)` | Schema conversion error |
+| `SchemaValidation(ValidationError)` | JSON schema validation failed |
 | `Input(String)` | Input error (e.g., no more inputs, channel closed) |
-| `CopilotSdk(CopilotError)` | Copilot SDK error |
+| `CopilotSdk(String)` | Copilot SDK error |
 | `Json(serde_json::Error)` | JSON parsing error |
+
+### StatefulError Methods
+
+```rust
+StatefulError::new(inner: RuntimeError, state: Option<usize>) -> StatefulError
+error.state() -> Option<usize>  // Returns the state index where error occurred
+error.inner() -> &RuntimeError  // Returns the underlying RuntimeError
+```
 
 ### InputProvider Trait
 
@@ -56,7 +69,7 @@ runtime.current_node() -> Option<NodeIndex>
 runtime.subscribe() -> UnboundedReceiver<RuntimeEvent>
 
 // Execution
-runtime.run(&input_provider, &client) -> Result<JsonValue, RuntimeError>
+runtime.run(&input_provider, &client) -> Result<Value, StatefulError>
 ```
 
 ## Example

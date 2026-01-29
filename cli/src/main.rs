@@ -3,10 +3,9 @@
 use clap::{Parser, Subcommand};
 use crossterm::event::{self as crossterm_event, Event as CrosstermEvent, KeyCode, KeyEventKind};
 use dashboard::{init_terminal, restore_terminal, HadlDashboard};
-use graph::{Edge, HadlGraph};
+use graph::{Edge, HadlGraph, SchemaType};
 use runtime::{HadlRuntime, InputProvider, RuntimeError};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
@@ -14,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
-use types::{HadlJson, RuntimeEvent};
+use types::RuntimeEvent;
 
 #[derive(Parser)]
 #[command(name = "hadl")]
@@ -336,7 +335,9 @@ fn print_event(event: &RuntimeEvent) {
         RuntimeEvent::Started => println!("[Started]"),
         RuntimeEvent::NodeEntered(n) => println!("[Node {}]", n.index()),
         RuntimeEvent::ToolExecuting(desc) => println!("[Tool] {}", desc),
-        RuntimeEvent::ToolComplete(result) => println!("[Result]\n{}", HadlJson::new(result.clone())),
+        RuntimeEvent::ToolComplete(result) => {
+            println!("[Result]\n{}", result)
+        }
         RuntimeEvent::Reasoning(content) => println!("[Thought] {}", content),
         RuntimeEvent::Error(msg) => eprintln!("[Error] {}", msg),
         _ => {}
@@ -349,7 +350,7 @@ async fn log_event(logger: &JsonLogger, event: &RuntimeEvent, current_state: &mu
             *current_state = Some(n.index());
         }
         RuntimeEvent::UserInput(value) => {
-            logger.log_transition(*current_state, "user", &HadlJson::new(value.clone()).to_string()).await;
+            logger.log_transition(*current_state, "user", &value.to_string()).await;
         }
         RuntimeEvent::Reasoning(content) => {
             logger.log_transition(*current_state, "thought", content).await;
@@ -361,10 +362,10 @@ async fn log_event(logger: &JsonLogger, event: &RuntimeEvent, current_state: &mu
             logger.log_transition(*current_state, "agent", delta).await;
         }
         RuntimeEvent::ToolComplete(result) => {
-            logger.log_transition(*current_state, "agent", &HadlJson::new(result.clone()).to_string()).await;
+            logger.log_transition(*current_state, "agent", &result.to_string()).await;
         }
         RuntimeEvent::Completed(result) => {
-            logger.log_transition(*current_state, "agent", &format!("Completed:\n{}", HadlJson::new(result.clone()))).await;
+            logger.log_transition(*current_state, "agent", &format!("Completed:\n{}", result)).await;
         }
         RuntimeEvent::Error(msg) => {
             logger.log_error(*current_state, msg).await;
@@ -378,25 +379,19 @@ fn build_example_graph() -> HadlGraph {
 
     let s1 = graph.add_user(
         "What data schema are we building today?",
-        json!({"type": "string"}),
+        SchemaType::string(),
     );
+    
+    // The tool should output a valid JSON Schema with type and properties fields
     let s2 = graph.add_tool(
-        "Create a JSON schema for the user's data structure",
-        json!({
-            "type": "object",
-            "properties": {
-                "json_schema": {
-                    "type": "string",
-                    "description": "The generated JSON schema as a string"
-                }
-            },
-            "required": ["json_schema"]
-        }),
+        "Create a JSON schema for the user's data structure. The schema MUST include 'type' and 'properties' fields defining each field's name and type.",
+        types::schema::meta_schema(),
     );
+    
     // Accept string feedback: "yes"/"ok" to confirm, anything else is feedback for retry
     let s3 = graph.add_user(
         "Does this look ok? (yes to confirm, or provide feedback)",
-        json!({"type": "string"}),
+        SchemaType::string(),
     );
 
     graph.connect(s1, s2, Edge::Ok);

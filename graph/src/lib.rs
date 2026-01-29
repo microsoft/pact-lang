@@ -2,31 +2,9 @@
 
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
-use serde_json::Value as JsonValue;
 
-/// A node state in the HADL graph.
-#[derive(Debug, Clone)]
-pub enum State {
-    /// Prompts the user for input and validates against a JSON schema.
-    User {
-        prompt: String,
-        schema: JsonValue,
-    },
-    /// Invokes a tool via Copilot SDK with the given description and schema.
-    Tool {
-        description: String,
-        schema: JsonValue,
-    },
-}
-
-/// Edge types representing execution outcomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edge {
-    /// Success path - continue to next state.
-    Ok,
-    /// Error/rejection path - typically leads to recovery or retry.
-    Err,
-}
+// Re-export from types for backward compatibility
+pub use types::{Edge, SchemaType, State};
 
 /// A directed graph representing a HADL program.
 #[derive(Debug)]
@@ -43,7 +21,7 @@ impl HadlGraph {
     }
 
     /// Adds a User state node that prompts for input matching the given schema.
-    pub fn add_user(&mut self, prompt: impl Into<String>, schema: JsonValue) -> NodeIndex {
+    pub fn add_user(&mut self, prompt: impl Into<String>, schema: SchemaType) -> NodeIndex {
         self.inner.add_node(State::User {
             prompt: prompt.into(),
             schema,
@@ -51,7 +29,7 @@ impl HadlGraph {
     }
 
     /// Adds a Tool state node that invokes a tool with the given description and schema.
-    pub fn add_tool(&mut self, description: impl Into<String>, schema: JsonValue) -> NodeIndex {
+    pub fn add_tool(&mut self, description: impl Into<String>, schema: SchemaType) -> NodeIndex {
         self.inner.add_node(State::Tool {
             description: description.into(),
             schema,
@@ -114,7 +92,6 @@ impl Default for HadlGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn test_example_graph() {
@@ -122,15 +99,15 @@ mod tests {
 
         let s1 = graph.add_user(
             "What data schema are we building today?",
-            json!({"type": "string"}),
+            SchemaType::string(),
         );
         let s2 = graph.add_tool(
             "Create a schema for the user's prompt",
-            json!({"type": "object"}),
+            SchemaType::object(std::collections::HashMap::new()),
         );
         let s3 = graph.add_user(
             "Does this look ok?",
-            json!({"type": "boolean"}),
+            SchemaType::Boolean,
         );
 
         graph.connect(s1, s2, Edge::Ok);
