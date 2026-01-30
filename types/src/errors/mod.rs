@@ -80,5 +80,11 @@ pub enum RuntimeError {
 
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+
+    #[error("Plugin not found: {0}")]
+    PluginNotFound(String),
+
+    #[error("Plugin error ({0}): {1}")]
+    Plugin(String, String),
 }
 

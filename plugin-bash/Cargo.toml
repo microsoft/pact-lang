@@ -1,0 +1,17 @@
+[package]
+name = "plugin-bash"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+plugin = { path = "../plugin" }
+types = { path = "../types" }
+tokio = { version = "1", features = ["process", "io-util", "sync"] }
+async-trait = "0.1"
+serde_json = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+portable-pty = "0.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["process", "io-util", "rt", "macros", "sync"] }

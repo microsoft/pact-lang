@@ -4,7 +4,7 @@ Command-line interface for running HADL programs.
 
 ## Overview
 
-This crate provides the `hadl` binary with subcommands for running HADL graphs in different modes.
+This crate provides the `hadl` binary with subcommands for running HADL graphs in TUI or headless mode.
 
 ## Installation
 
@@ -26,8 +26,8 @@ Commands:
 ### `hadl tui`
 
 Launches the full interactive TUI dashboard with:
-- Graph visualization
-- Train-of-thought display
+- Graph visualization (force-directed ASCII layout)
+- Train-of-thought display (streaming reasoning)
 - Interactive input prompts
 
 ```bash
@@ -43,6 +43,13 @@ hadl tui examples/schema.json -l session.json
 
 **Options:**
 - `-l, --log <FILE>` — JSON log file for session recording
+
+**Keyboard:**
+- Type to enter input when prompted
+- `Enter` to submit input
+- `Backspace` to delete
+- `q` to quit (when not in input mode)
+- `Ctrl+C` or `Esc` to exit
 
 ### `hadl run`
 
@@ -69,7 +76,7 @@ hadl run examples/schema.json -i transcript.txt -l session.json
 - `-i, --input <FILE>` — Transcript file with newline-separated user inputs
 - `-l, --log <FILE>` — JSON log file for session recording
 
-### Transcript Format
+## Transcript Format
 
 A transcript file contains one input per line, consumed in order:
 
@@ -79,7 +86,7 @@ yes
 some other response
 ```
 
-### Log File Format
+## Log File Format
 
 The log file is a JSON array of entries with state tracking:
 
@@ -121,10 +128,22 @@ $ hadl tui examples/schema.json -l session.json
 
 # Run headless with manual input
 $ hadl run examples/schema.json
+[Started]
+[Node 0]
 What data schema are we building today?
 > A user profile with name and email
+[Node 1]
+[Tool] Create a schema for the user's data structure
+[Thought] ...
+[Result] {"type": "object", ...}
 
 # Run with pre-recorded inputs and logging
 $ echo -e "user profile\nyes" > inputs.txt
 $ hadl run examples/schema.json -i inputs.txt -l session.json
+```
+
+## Testing
+
+```bash
+cargo test -p cli
 ```

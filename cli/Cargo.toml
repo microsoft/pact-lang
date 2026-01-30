@@ -12,6 +12,9 @@ graph = { path = "../graph" }
 types = { path = "../types" }
 dashboard = { path = "../dashboard" }
 runtime = { path = "../runtime" }
+plugin = { path = "../plugin" }
+plugin-js = { path = "../plugin-js" }
+plugin-bash = { path = "../plugin-bash" }
 tokio = { version = "1", features = ["full"] }
 crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }

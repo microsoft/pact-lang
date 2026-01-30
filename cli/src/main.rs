@@ -4,6 +4,9 @@ use clap::{Parser, Subcommand};
 use crossterm::event::{self as crossterm_event, Event as CrosstermEvent, KeyCode, KeyEventKind};
 use dashboard::{init_terminal, restore_terminal, HadlDashboard};
 use graph::HadlGraph;
+use plugin::PluginManager;
+use plugin_bash::BashPlugin;
+use plugin_js::JsPlugin;
 use runtime::{HadlRuntime, InputProvider, RuntimeError};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -32,6 +35,9 @@ enum Commands {
         /// Log file for JSON output
         #[arg(short, long)]
         log: Option<PathBuf>,
+        /// Disable all plugins
+        #[arg(long)]
+        no_plugins: bool,
     },
     /// Run without TUI (headless mode)
     Run {
@@ -43,7 +49,18 @@ enum Commands {
         /// Log file for JSON output
         #[arg(short, long)]
         log: Option<PathBuf>,
+        /// Disable all plugins
+        #[arg(long)]
+        no_plugins: bool,
     },
+}
+
+/// Creates a PluginManager with default plugins registered.
+fn create_plugin_manager() -> PluginManager {
+    let mut manager = PluginManager::new();
+    manager.register(Arc::new(JsPlugin::new()));
+    manager.register(Arc::new(BashPlugin::default()));
+    manager
 }
 
 /// A log entry for the JSON log file.
@@ -172,8 +189,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Tui { graph, log } => run_tui(graph, log).await,
-        Commands::Run { graph, input, log } => run_headless(graph, input, log).await,
+        Commands::Tui { graph, log, no_plugins } => run_tui(graph, log, no_plugins).await,
+        Commands::Run { graph, input, log, no_plugins } => run_headless(graph, input, log, no_plugins).await,
     }
 }
 
@@ -184,10 +201,10 @@ fn load_graph(path: &PathBuf) -> Result<HadlGraph, Box<dyn std::error::Error>> {
     Ok(graph)
 }
 
-async fn run_tui(graph_file: PathBuf, log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui(graph_file: PathBuf, log_file: Option<PathBuf>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
     let logger: Option<Arc<JsonLogger>> = log_file.map(|p| Arc::new(JsonLogger::new(p)));
 
-    let result = run_tui_inner(graph_file, logger.clone()).await;
+    let result = run_tui_inner(graph_file, logger.clone(), no_plugins).await;
 
     // Log any error before writing log file
     if let Err(ref e) = result {
@@ -206,11 +223,17 @@ async fn run_tui(graph_file: PathBuf, log_file: Option<PathBuf>) -> Result<(), B
     result
 }
 
-async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(&graph_file)?;
     let graph_for_display = load_graph(&graph_file)?;
 
     let mut runtime = HadlRuntime::new(graph);
+    
+    // Add plugins if not disabled
+    if !no_plugins {
+        runtime = runtime.with_plugins(create_plugin_manager());
+    }
+    
     let mut event_rx = runtime.subscribe();
 
     let (input_tx, input_rx) = mpsc::unbounded_channel::<String>();
@@ -267,9 +290,15 @@ async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>) -> 
     result
 }
 
-async fn run_headless(graph_file: PathBuf, input_file: Option<PathBuf>, log_file: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_headless(graph_file: PathBuf, input_file: Option<PathBuf>, log_file: Option<PathBuf>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(&graph_file)?;
     let mut runtime = HadlRuntime::new(graph);
+    
+    // Add plugins if not disabled
+    if !no_plugins {
+        runtime = runtime.with_plugins(create_plugin_manager());
+    }
+    
     let mut event_rx = runtime.subscribe();
 
     let client = Arc::new(copilot_sdk::Client::builder().use_stdio(true).build()?);
@@ -440,6 +469,19 @@ async fn run_tui_event_loop(
                 }
                 KeyCode::Char(c) if waiting_for_input => {
                     dashboard.push_char(c);
+                }
+                // Graph scroll navigation (when not waiting for input)
+                KeyCode::Left if !waiting_for_input => {
+                    dashboard.scroll_graph_left();
+                }
+                KeyCode::Right if !waiting_for_input => {
+                    dashboard.scroll_graph_right();
+                }
+                KeyCode::Up if !waiting_for_input => {
+                    dashboard.scroll_graph_up();
+                }
+                KeyCode::Down if !waiting_for_input => {
+                    dashboard.scroll_graph_down();
                 }
                 KeyCode::Esc => {
                     return Ok(());

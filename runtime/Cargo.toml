@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 graph = { path = "../graph" }
 types = { path = "../types" }
+plugin = { path = "../plugin" }
 petgraph = "0.8"
 copilot-sdk = { git = "https://github.com/copilot-community-sdk/copilot-sdk-rust" }
 tokio = { version = "1", features = ["full"] }

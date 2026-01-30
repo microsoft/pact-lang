@@ -155,6 +155,7 @@ mod input_buffer {
         dashboard.push_char('c');
         
         assert_eq!(dashboard.state().input, "abc");
+        assert_eq!(dashboard.cursor_pos(), 3);
     }
 
     #[test]
@@ -165,6 +166,7 @@ mod input_buffer {
         dashboard.pop_char();
         
         assert_eq!(dashboard.state().input, "a");
+        assert_eq!(dashboard.cursor_pos(), 1);
     }
 
     #[test]
@@ -172,6 +174,7 @@ mod input_buffer {
         let mut dashboard = HadlDashboard::new();
         dashboard.pop_char(); // Should not panic
         assert!(dashboard.state().input.is_empty());
+        assert_eq!(dashboard.cursor_pos(), 0);
     }
 
     #[test]
@@ -183,6 +186,7 @@ mod input_buffer {
         let taken = dashboard.take_input();
         assert_eq!(taken, "hi");
         assert!(dashboard.state().input.is_empty());
+        assert_eq!(dashboard.cursor_pos(), 0);
     }
 
     #[test]
@@ -195,6 +199,196 @@ mod input_buffer {
         
         dashboard.clear_input();
         assert!(dashboard.state().input.is_empty());
+        assert_eq!(dashboard.cursor_pos(), 0);
+    }
+
+    #[test]
+    fn cursor_movement_left_right() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('a');
+        dashboard.push_char('b');
+        dashboard.push_char('c');
+        
+        assert_eq!(dashboard.cursor_pos(), 3);
+        
+        dashboard.move_cursor_left();
+        assert_eq!(dashboard.cursor_pos(), 2);
+        
+        dashboard.move_cursor_left();
+        assert_eq!(dashboard.cursor_pos(), 1);
+        
+        dashboard.move_cursor_right();
+        assert_eq!(dashboard.cursor_pos(), 2);
+    }
+
+    #[test]
+    fn cursor_movement_bounds() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('a');
+        
+        // Can't go past end
+        dashboard.move_cursor_right();
+        assert_eq!(dashboard.cursor_pos(), 1);
+        
+        // Can't go before start
+        dashboard.move_cursor_left();
+        dashboard.move_cursor_left();
+        assert_eq!(dashboard.cursor_pos(), 0);
+    }
+
+    #[test]
+    fn cursor_home_end() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('a');
+        dashboard.push_char('b');
+        dashboard.push_char('c');
+        
+        dashboard.move_cursor_home();
+        assert_eq!(dashboard.cursor_pos(), 0);
+        
+        dashboard.move_cursor_end();
+        assert_eq!(dashboard.cursor_pos(), 3);
+    }
+
+    #[test]
+    fn insert_at_cursor() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('a');
+        dashboard.push_char('c');
+        
+        dashboard.move_cursor_left();
+        dashboard.push_char('b');
+        
+        assert_eq!(dashboard.state().input, "abc");
+        assert_eq!(dashboard.cursor_pos(), 2);
+    }
+
+    #[test]
+    fn delete_char() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('a');
+        dashboard.push_char('b');
+        dashboard.push_char('c');
+        
+        dashboard.move_cursor_home();
+        dashboard.delete_char();
+        
+        assert_eq!(dashboard.state().input, "bc");
+        assert_eq!(dashboard.cursor_pos(), 0);
+    }
+
+    #[test]
+    fn backspace_at_cursor() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('a');
+        dashboard.push_char('b');
+        dashboard.push_char('c');
+        
+        dashboard.move_cursor_left();
+        dashboard.pop_char();
+        
+        assert_eq!(dashboard.state().input, "ac");
+        assert_eq!(dashboard.cursor_pos(), 1);
+    }
+}
+
+mod history {
+    use super::*;
+
+    #[test]
+    fn history_populated_on_take() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('f');
+        dashboard.push_char('o');
+        dashboard.push_char('o');
+        dashboard.take_input();
+        
+        assert_eq!(dashboard.state().history.len(), 1);
+        assert_eq!(dashboard.state().history[0], "foo");
+    }
+
+    #[test]
+    fn history_empty_input_not_added() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.take_input();
+        
+        assert!(dashboard.state().history.is_empty());
+    }
+
+    #[test]
+    fn history_up_navigation() {
+        let mut dashboard = HadlDashboard::new();
+        
+        // Add two history entries
+        dashboard.push_char('f');
+        dashboard.push_char('o');
+        dashboard.push_char('o');
+        dashboard.take_input();
+        
+        dashboard.push_char('b');
+        dashboard.push_char('a');
+        dashboard.push_char('r');
+        dashboard.take_input();
+        
+        // Navigate up
+        dashboard.history_up();
+        assert_eq!(dashboard.state().input, "bar");
+        
+        dashboard.history_up();
+        assert_eq!(dashboard.state().input, "foo");
+    }
+
+    #[test]
+    fn history_down_navigation() {
+        let mut dashboard = HadlDashboard::new();
+        
+        dashboard.push_char('f');
+        dashboard.push_char('o');
+        dashboard.push_char('o');
+        dashboard.take_input();
+        
+        dashboard.push_char('b');
+        dashboard.push_char('a');
+        dashboard.push_char('r');
+        dashboard.take_input();
+        
+        // Navigate up then down
+        dashboard.history_up();
+        dashboard.history_up();
+        dashboard.history_down();
+        
+        assert_eq!(dashboard.state().input, "bar");
+    }
+
+    #[test]
+    fn history_preserves_draft() {
+        let mut dashboard = HadlDashboard::new();
+        
+        dashboard.push_char('o');
+        dashboard.push_char('l');
+        dashboard.push_char('d');
+        dashboard.take_input();
+        
+        // Type new input
+        dashboard.push_char('n');
+        dashboard.push_char('e');
+        dashboard.push_char('w');
+        
+        // Navigate up then back down
+        dashboard.history_up();
+        assert_eq!(dashboard.state().input, "old");
+        
+        dashboard.history_down();
+        assert_eq!(dashboard.state().input, "new");
+    }
+
+    #[test]
+    fn history_up_empty_noop() {
+        let mut dashboard = HadlDashboard::new();
+        dashboard.push_char('x');
+        dashboard.history_up();
+        
+        assert_eq!(dashboard.state().input, "x");
     }
 }
 

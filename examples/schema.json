@@ -5,7 +5,7 @@
       "id": 0,
       "type": "user",
       "prompt": "What data schema are we building today?",
-      "schema": {
+      "output": {
         "type": "string"
       }
     },
@@ -13,7 +13,10 @@
       "id": 1,
       "type": "tool",
       "description": "Create a JSON schema for the user's data structure. The schema MUST include 'type' and 'properties' fields defining each field's name and type.",
-      "schema": {
+      "inputs": [
+        { "name": "request", "schema": { "type": "string" } }
+      ],
+      "output": {
         "type": "object",
         "properties": {
           "type": {
@@ -67,7 +70,10 @@
       "id": 2,
       "type": "user",
       "prompt": "Does this look ok? (yes to confirm, or provide feedback)",
-      "schema": {
+      "inputs": [
+        { "name": "schema", "schema": { "type": "object" } }
+      ],
+      "output": {
         "type": "string"
       }
     }
@@ -76,17 +82,20 @@
     {
       "from": 0,
       "to": 1,
-      "edge": "ok"
+      "edge": "ok",
+      "binding": "request"
     },
     {
       "from": 1,
       "to": 2,
-      "edge": "ok"
+      "edge": "ok",
+      "binding": "schema"
     },
     {
       "from": 2,
       "to": 1,
-      "edge": "err"
+      "edge": "err",
+      "binding": "feedback"
     }
   ]
 }

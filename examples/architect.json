@@ -5,15 +5,18 @@
       "id": 0,
       "type": "user",
       "prompt": "What kind of agentic workflow do you want to create today?",
-      "schema": {
+      "output": {
         "type": "string"
       }
     },
     {
       "id": 1,
       "type": "tool",
-      "description": "Generate a HADL workflow graph as JSON based on the user's description. The output MUST be a valid HADL graph with: 'starting_state' (integer index of entry node), 'states' (array of state objects with id, type user|tool, prompt or description, and schema), and 'edges' (array of {from, to, edge: ok|err}). Each state needs an 'id' (integer), 'type' (user or tool), and either 'prompt' (for user states) or 'description' (for tool states), plus a 'schema' defining the expected output type.",
-      "schema": {
+      "description": "Generate a HADL workflow graph as JSON based on the user's description. The output MUST be a valid HADL graph with: 'starting_state' (integer index of entry node), 'states' (array of state objects with inputs/output), and 'edges' (array of {from, to, edge: ok|err, binding: string}). Each state needs an 'id' (integer), 'type' (one of: user, tool, plugin), 'inputs' (array of {name, schema} for named inputs, omit for entry nodes), and 'output' (schema for validation). For 'user' states include 'prompt'. For 'tool' states include 'description'. For 'plugin' states include 'plugin_type' (e.g. 'javascript' or 'bash') and 'command' (code to execute). IMPORTANT: You MUST return a complete JSON object with at least one state in the 'states' array.",
+      "inputs": [
+        { "name": "request", "schema": { "type": "string" } }
+      ],
+      "output": {
         "type": "object",
         "required": ["states"],
         "properties": {
@@ -25,24 +28,26 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["id", "type", "schema"],
+              "required": ["id", "type", "output"],
               "properties": {
-                "id": {
-                  "type": "integer",
-                  "minimum": 0
+                "id": { "type": "integer", "minimum": 0 },
+                "type": { "enum": ["user", "tool", "plugin"] },
+                "prompt": { "type": "string" },
+                "description": { "type": "string" },
+                "plugin_type": { "type": "string" },
+                "command": { "type": "string" },
+                "inputs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "schema"],
+                    "properties": {
+                      "name": { "type": "string" },
+                      "schema": { "type": "object" }
+                    }
+                  }
                 },
-                "type": {
-                  "enum": ["user", "tool"]
-                },
-                "prompt": {
-                  "type": "string"
-                },
-                "description": {
-                  "type": "string"
-                },
-                "schema": {
-                  "type": "object"
-                }
+                "output": { "type": "object" }
               }
             },
             "minItems": 1
@@ -51,19 +56,12 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["from", "to", "edge"],
+              "required": ["from", "to", "edge", "binding"],
               "properties": {
-                "from": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "to": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "edge": {
-                  "enum": ["ok", "err"]
-                }
+                "from": { "type": "integer", "minimum": 0 },
+                "to": { "type": "integer", "minimum": 0 },
+                "edge": { "enum": ["ok", "err"] },
+                "binding": { "type": "string" }
               }
             }
           }
@@ -74,26 +72,44 @@
       "id": 2,
       "type": "user",
       "prompt": "Here is the generated workflow. Does this look ok? (type 'yes' to confirm and save, or provide feedback for changes)",
-      "schema": {
+      "inputs": [
+        { "name": "workflow", "schema": { "type": "object" } }
+      ],
+      "output": {
+        "type": "string"
+      }
+    },
+    {
+      "id": 3,
+      "type": "user",
+      "prompt": "Where would you like to save the workflow? (e.g., ./my-workflow.json)",
+      "inputs": [
+        { "name": "workflow", "schema": { "type": "object" } }
+      ],
+      "output": {
+        "type": "string"
+      }
+    },
+    {
+      "id": 4,
+      "type": "plugin",
+      "plugin_type": "bash",
+      "command": "echo $WORKFLOW > $PATH && echo 'saved'",
+      "inputs": [
+        { "name": "workflow", "schema": { "type": "object" } },
+        { "name": "path", "schema": { "type": "string" } }
+      ],
+      "output": {
         "type": "string"
       }
     }
   ],
   "edges": [
-    {
-      "from": 0,
-      "to": 1,
-      "edge": "ok"
-    },
-    {
-      "from": 1,
-      "to": 2,
-      "edge": "ok"
-    },
-    {
-      "from": 2,
-      "to": 1,
-      "edge": "err"
-    }
+    { "from": 0, "to": 1, "edge": "ok", "binding": "request" },
+    { "from": 1, "to": 2, "edge": "ok", "binding": "workflow" },
+    { "from": 2, "to": 1, "edge": "err", "binding": "request" },
+    { "from": 2, "to": 3, "edge": "ok", "binding": "workflow" },
+    { "from": 1, "to": 4, "edge": "ok", "binding": "workflow" },
+    { "from": 3, "to": 4, "edge": "ok", "binding": "path" }
   ]
 }

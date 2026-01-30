@@ -2,18 +2,34 @@
 
 Core types for the HADL workspace.
 
+## Overview
+
+This crate provides the foundational types used across all HADL crates: JSON Schema types, values, states, edges, events, and errors.
+
+## Public Exports
+
+```rust
+// Main types
+pub use edges::Edge;
+pub use errors::{DiagnosticReporter, RuntimeError, ValidationError, find_json_path_offset};
+pub use events::{Event, RuntimeEvent};
+pub use has_schema::{HasSchema, InferenceError};
+pub use schema::SchemaType;
+pub use states::State;
+pub use value::Value;
+```
+
 ## Modules
 
 | Module | Description |
 |--------|-------------|
-| `schema` | JSON Schema ADT (`SchemaType`) and validation |
+| `schema` | JSON Schema ADT (`SchemaType`), validation, and `meta_schema()` |
 | `value` | Type-safe JSON value wrapper (`Value`) |
 | `states` | State types (`User`, `Tool`) |
 | `edges` | Edge type (`Ok`, `Err`) |
-| `errors` | Error types (validation, schema, stateful) |
-| `events` | Runtime events for UI updates |
+| `errors` | Error types (`ValidationError`, `RuntimeError`) |
+| `events` | Runtime events (`RuntimeEvent`, `Event` trait) |
 | `has_schema` | `HasSchema` trait for validation and inference |
-| `diagnostics` | Error diagnostic formatting |
 
 ## SchemaType
 
@@ -25,12 +41,25 @@ pub enum SchemaType {
     Boolean,
     Integer { minimum: Option<i64>, maximum: Option<i64> },
     Number { minimum: Option<f64>, maximum: Option<f64> },
-    String { min_length: Option<usize>, max_length: Option<usize>, pattern: Option<String> },
-    Array { items: Option<Box<SchemaType>>, min_items: Option<usize>, max_items: Option<usize> },
-    Object { properties: HashMap<String, SchemaType> },
+    String { min_length: Option<u32>, max_length: Option<u32>, pattern: Option<String> },
+    Array { items: Box<SchemaType>, min_items: Option<u32>, max_items: Option<u32> },
+    Object { properties: HashMap<String, SchemaType>, required: Vec<String> },
     Ref,
     Enum(Vec<String>),
 }
+```
+
+### Convenience Constructors
+
+```rust
+SchemaType::integer()                    // Unconstrained integer
+SchemaType::integer_with(Some(0), None)  // Integer >= 0
+SchemaType::string()                     // Unconstrained string
+SchemaType::string_with(None, Some(100), Some(r"^\w+$".into()))
+SchemaType::array(SchemaType::integer()) // Array of integers
+SchemaType::object(properties)           // Object with properties
+SchemaType::object_with_required(props, vec!["id".into()])
+SchemaType::enum_of(vec!["a".into(), "b".into()])
 ```
 
 ### JSON Round-Trip
@@ -42,13 +71,14 @@ use types::SchemaType;
 use serde_json::json;
 
 // Parse from JSON
-let schema: SchemaType = json!({
+let schema: SchemaType = serde_json::from_value(json!({
     "type": "object",
     "properties": {
         "name": { "type": "string" },
         "age": { "type": "integer", "minimum": 0 }
-    }
-}).try_into().unwrap();
+    },
+    "required": ["name"]
+})).unwrap();
 
 // Serialize to JSON
 let json_value: serde_json::Value = schema.into();
@@ -93,7 +123,8 @@ use types::{Value, SchemaType};
 let v = Value::string("hello");
 let v = Value::integer(42);
 let v = Value::array(vec![Value::integer(1), Value::integer(2)]);
-let v = Value::object(vec![("key".into(), Value::string("value"))]);
+let v = Value::object(HashMap::from([("key".into(), Value::string("value"))]));
+let v = Value::from(serde_json::json!({"name": "Alice"}));
 
 // Validation
 let schema = SchemaType::string();
@@ -124,13 +155,13 @@ Implemented by:
 ```rust
 use types::{Value, SchemaType, HasSchema};
 
-let value = Value::object(vec![
+let value = Value::object(HashMap::from([
     ("name".into(), Value::string("Alice")),
     ("age".into(), Value::integer(30)),
-]);
+]));
 
 let inferred = value.infer().unwrap();
-// SchemaType::Object { properties: {name: String, age: Integer} }
+// SchemaType::Object { properties: {name: String, age: Integer}, required: [] }
 ```
 
 ## States
@@ -139,8 +170,8 @@ Node types in a HADL graph:
 
 ```rust
 pub enum State {
-    User { prompt: String, output_schema: SchemaType },
-    Tool { description: String, output_schema: SchemaType },
+    User { prompt: String, schema: SchemaType },
+    Tool { description: String, schema: SchemaType },
 }
 ```
 
@@ -155,18 +186,23 @@ pub enum Edge {
 }
 ```
 
-## Events
+## RuntimeEvent
 
-Runtime events for UI updates:
+Events emitted during runtime execution:
 
 ```rust
 pub enum RuntimeEvent {
-    StateEntered { index: usize, state: State },
-    Reasoning { text: String },
-    StateCompleted { result: Value },
-    StateError { error: String },
-    WaitingForInput,
-    InputReceived { value: Value },
+    Started,                        // Runtime started
+    NodeEntered(NodeIndex),         // Moved to a new node
+    UserPrompt(String),             // Waiting for user input
+    UserInput(Value),               // User provided input
+    ToolExecuting(String),          // Tool is being executed
+    ToolComplete(Value),            // Tool completed
+    ReasoningDelta(String),         // Streaming reasoning delta
+    Reasoning(String),              // Complete reasoning block
+    AssistantDelta(String),         // Streaming assistant message
+    Completed(Value),               // Execution completed
+    Error(String),                  // Error occurred
 }
 ```
 
@@ -174,15 +210,34 @@ pub enum RuntimeEvent {
 
 | Type | Description |
 |------|-------------|
-| `ValidationError` | Schema validation failed |
-| `SchemaError` | Invalid schema structure |
+| `ValidationError` | Schema validation failed (type mismatch, out of range, pattern, etc.) |
+| `RuntimeError` | Runtime execution error (no start node, invalid node, SDK error, etc.) |
 | `InferenceError` | Cannot infer schema (e.g., heterogeneous array) |
-| `StatefulError` | Runtime state machine error |
+
+### ValidationError Variants
+
+- `TypeMismatch { expected, found }`
+- `OutOfRange { value, minimum, maximum }`
+- `StringLength { length, min_length, max_length }`
+- `ArrayLength { length, min_items, max_items }`
+- `PatternMismatch { value, pattern }`
+- `InvalidPattern { pattern, error }`
+- `EnumMismatch { value, allowed }`
+- `ArrayItem { index, error }`
+- `ObjectProperty { property, error }`
+
+### RuntimeError Variants
+
+- `NoStartNode` - Graph has no entry point
+- `InvalidNode` - Invalid node index
+- `SchemaConversion(String)` - Schema conversion error
+- `SchemaValidation(ValidationError)` - Validation failed
+- `Input(String)` - Input error
+- `CopilotSdk(String)` - Copilot SDK error
+- `Json(serde_json::Error)` - JSON parsing error
 
 ## Testing
 
 ```bash
 cargo test -p types
 ```
-
-Coverage: ~93% for schema module

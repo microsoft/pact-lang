@@ -27,6 +27,14 @@ pub enum RuntimeEvent {
     ToolExecuting(String),
     /// Tool execution completed.
     ToolComplete(Value),
+    /// Plugin is being executed (plugin_type, command).
+    PluginExecuting(String, String),
+    /// Plugin stdout output (plugin_type, content).
+    PluginStdout(String, String),
+    /// Plugin stderr output (plugin_type, content).
+    PluginStderr(String, String),
+    /// Plugin execution completed.
+    PluginComplete(Value),
     /// Reasoning/thinking text from Copilot (streaming delta).
     ReasoningDelta(String),
     /// Complete reasoning block.
