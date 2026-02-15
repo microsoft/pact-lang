@@ -21,6 +21,10 @@ pub enum State {
     /// Invokes a tool via Copilot SDK with the given description and schema.
     Tool {
         description: String,
+        /// Policy IDs to enforce for this node.
+        /// `[]` = no policies, `["*"]` = all policies, `["id1", ...]` = specific policies.
+        #[serde(default)]
+        policies: Vec<String>,
         /// Named inputs (omit or empty for entry nodes)
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         inputs: Vec<Arg>,
@@ -48,6 +52,14 @@ impl State {
             State::User { inputs, .. } => inputs,
             State::Tool { inputs, .. } => inputs,
             State::Plugin { inputs, .. } => inputs,
+        }
+    }
+
+    /// Get the per-node policy IDs (empty for User/Plugin states).
+    pub fn policies(&self) -> &[String] {
+        match self {
+            State::Tool { policies, .. } => policies,
+            _ => &[],
         }
     }
 

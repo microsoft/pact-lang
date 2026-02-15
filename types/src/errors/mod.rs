@@ -86,5 +86,8 @@ pub enum RuntimeError {
 
     #[error("Plugin error ({0}): {1}")]
     Plugin(String, String),
+
+    #[error("Policy violation: {0}")]
+    PolicyViolation(String),
 }
 

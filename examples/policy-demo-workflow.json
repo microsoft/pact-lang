@@ -1,0 +1,50 @@
+{
+  "starting_state": 0,
+  "states": [
+    {
+      "id": 0,
+      "type": "user",
+      "prompt": "Enter the path of a file to analyze:",
+      "inputs": [],
+      "output": {
+        "type": "string"
+      }
+    },
+    {
+      "id": 1,
+      "type": "tool",
+      "policies": ["*"],
+      "description": "Read the file at the given path and analyze its contents. Report the filename, the number of lines, and a brief summary.",
+      "inputs": [
+        {
+          "name": "file_path",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "line_count": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "edge": "ok",
+      "binding": "file_path"
+    }
+  ]
+}

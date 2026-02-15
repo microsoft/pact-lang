@@ -176,6 +176,11 @@ pub fn graph_meta_schema() -> SchemaType {
     ]));
     state_props.insert("prompt".to_string(), SchemaType::string());
     state_props.insert("description".to_string(), SchemaType::string());
+    state_props.insert("policies".to_string(), SchemaType::Array {
+        items: Box::new(SchemaType::string()),
+        min_items: None,
+        max_items: None,
+    });
     state_props.insert("plugin_type".to_string(), SchemaType::string());
     state_props.insert("command".to_string(), SchemaType::string());
     state_props.insert("inputs".to_string(), SchemaType::Array {
@@ -269,6 +274,7 @@ impl HadlGraph {
     ) -> NodeIndex {
         self.inner.add_node(State::Tool {
             description: description.into(),
+            policies: vec![],
             inputs,
             output,
         })
@@ -298,6 +304,11 @@ impl HadlGraph {
     /// Returns the underlying petgraph for traversal.
     pub fn inner(&self) -> &DiGraph<State, Edge> {
         &self.inner
+    }
+
+    /// Returns an iterator over all node indices.
+    pub fn node_indices(&self) -> impl Iterator<Item = NodeIndex> + '_ {
+        self.inner.node_indices()
     }
 
     /// Finds the start node (node with no incoming edges).
