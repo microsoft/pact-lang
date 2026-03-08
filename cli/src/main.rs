@@ -7,6 +7,7 @@ use graph::HadlGraph;
 use plugin::PluginManager;
 use plugin_bash::BashPlugin;
 use plugin_js::JsPlugin;
+use policy::{CedarValidator, DataLineage, PolicySpec};
 use runtime::{HadlRuntime, InputProvider, RuntimeError};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -32,6 +33,9 @@ enum Commands {
     Tui {
         /// Graph file (JSON)
         graph: PathBuf,
+        /// Policy file (JSON) for runtime enforcement
+        #[arg(short, long)]
+        policy: Option<PathBuf>,
         /// Log file for JSON output
         #[arg(short, long)]
         log: Option<PathBuf>,
@@ -43,6 +47,9 @@ enum Commands {
     Run {
         /// Graph file (JSON)
         graph: PathBuf,
+        /// Policy file (JSON) for runtime enforcement
+        #[arg(short, long)]
+        policy: Option<PathBuf>,
         /// Transcript file with newline-separated user inputs
         #[arg(short, long)]
         input: Option<PathBuf>,
@@ -61,6 +68,17 @@ fn create_plugin_manager() -> PluginManager {
     manager.register(Arc::new(JsPlugin::new()));
     manager.register(Arc::new(BashPlugin::default()));
     manager
+}
+
+/// Load a Cedar policy validator and enforcement mode from a JSON policy file.
+fn load_policy(
+    path: &PathBuf,
+) -> Result<(CedarValidator, policy::EnforcementMode), Box<dyn std::error::Error>> {
+    let spec = PolicySpec::from_file(path)?;
+    let enforcement_mode = spec.enforcement.mode;
+    let validator = CedarValidator::new(spec)
+        .map_err(|e| format!("Failed to compile Cedar policies: {}", e))?;
+    Ok((validator, enforcement_mode))
 }
 
 /// A log entry for the JSON log file.
@@ -189,8 +207,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Tui { graph, log, no_plugins } => run_tui(graph, log, no_plugins).await,
-        Commands::Run { graph, input, log, no_plugins } => run_headless(graph, input, log, no_plugins).await,
+        Commands::Tui { graph, policy, log, no_plugins } => run_tui(graph, policy, log, no_plugins).await,
+        Commands::Run { graph, policy, input, log, no_plugins } => run_headless(graph, policy, input, log, no_plugins).await,
     }
 }
 
@@ -201,10 +219,10 @@ fn load_graph(path: &PathBuf) -> Result<HadlGraph, Box<dyn std::error::Error>> {
     Ok(graph)
 }
 
-async fn run_tui(graph_file: PathBuf, log_file: Option<PathBuf>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui(graph_file: PathBuf, policy_file: Option<PathBuf>, log_file: Option<PathBuf>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
     let logger: Option<Arc<JsonLogger>> = log_file.map(|p| Arc::new(JsonLogger::new(p)));
 
-    let result = run_tui_inner(graph_file, logger.clone(), no_plugins).await;
+    let result = run_tui_inner(graph_file, policy_file, logger.clone(), no_plugins).await;
 
     // Log any error before writing log file
     if let Err(ref e) = result {
@@ -223,7 +241,7 @@ async fn run_tui(graph_file: PathBuf, log_file: Option<PathBuf>, no_plugins: boo
     result
 }
 
-async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui_inner(graph_file: PathBuf, policy_file: Option<PathBuf>, logger: Option<Arc<JsonLogger>>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(&graph_file)?;
     let graph_for_display = load_graph(&graph_file)?;
 
@@ -233,7 +251,18 @@ async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>, no_
     if !no_plugins {
         runtime = runtime.with_plugins(create_plugin_manager());
     }
-    
+
+    // Add policy enforcement if configured
+    if let Some(ref policy_path) = policy_file {
+        let (validator, enforcement_mode) = load_policy(policy_path)?;
+        let lineage = DataLineage::new(); // Populated during execution
+        runtime = runtime.with_policy(validator, lineage, enforcement_mode);
+        eprintln!(
+            "[Policy] Loaded Cedar policies from {:?} (mode: {:?})",
+            policy_path, enforcement_mode
+        );
+    }
+
     let mut event_rx = runtime.subscribe();
 
     let (input_tx, input_rx) = mpsc::unbounded_channel::<String>();
@@ -290,7 +319,7 @@ async fn run_tui_inner(graph_file: PathBuf, logger: Option<Arc<JsonLogger>>, no_
     result
 }
 
-async fn run_headless(graph_file: PathBuf, input_file: Option<PathBuf>, log_file: Option<PathBuf>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_headless(graph_file: PathBuf, policy_file: Option<PathBuf>, input_file: Option<PathBuf>, log_file: Option<PathBuf>, no_plugins: bool) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(&graph_file)?;
     let mut runtime = HadlRuntime::new(graph);
     
@@ -298,7 +327,18 @@ async fn run_headless(graph_file: PathBuf, input_file: Option<PathBuf>, log_file
     if !no_plugins {
         runtime = runtime.with_plugins(create_plugin_manager());
     }
-    
+
+    // Add policy enforcement if configured
+    if let Some(ref policy_path) = policy_file {
+        let (validator, enforcement_mode) = load_policy(policy_path)?;
+        let lineage = DataLineage::new(); // Populated during execution
+        runtime = runtime.with_policy(validator, lineage, enforcement_mode);
+        eprintln!(
+            "[Policy] Loaded Cedar policies from {:?} (mode: {:?})",
+            policy_path, enforcement_mode
+        );
+    }
+
     let mut event_rx = runtime.subscribe();
 
     let client = Arc::new(copilot_sdk::Client::builder().use_stdio(true).build()?);

@@ -9,6 +9,7 @@ types = { path = "../types" }
 plugin = { path = "../plugin" }
 petgraph = "0.8"
 copilot-sdk = { git = "https://github.com/copilot-community-sdk/copilot-sdk-rust" }
+policy = { path = "../policy" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 thiserror = "2"

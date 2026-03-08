@@ -1,0 +1,104 @@
+{
+  "version": "1.0",
+  "policies": [
+    {
+      "id": "permit-all-default",
+      "description": "Default permit - overridden by specific forbid policies. Required because Cedar is default-deny.",
+      "effect": "permit",
+      "principal": { "type": "any" },
+      "action": { "type": "any" },
+      "resource": { "type": "any" }
+    },
+    {
+      "id": "forbid-sensitive-fields-in-output",
+      "description": "Forbid agent outputs containing sensitive field names like password, secret, api_key",
+      "effect": "forbid",
+      "principal": { "type": "node_type", "node_type": "tool" },
+      "action": { "type": "receive_binding" },
+      "resource": { "type": "any" },
+      "conditions": [
+        {
+          "type": "or",
+          "conditions": [
+            { "type": "binding_name_matches", "pattern": "password" },
+            { "type": "binding_name_matches", "pattern": "secret" },
+            { "type": "binding_name_matches", "pattern": "api_key" },
+            { "type": "binding_name_matches", "pattern": "token" },
+            { "type": "binding_name_matches", "pattern": "access_token" },
+            { "type": "binding_name_matches", "pattern": "credentials" },
+            { "type": "binding_name_matches", "pattern": "ssn" },
+            { "type": "binding_name_matches", "pattern": "credit_card" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "forbid-read-sensitive-files",
+      "description": "Prevent the agent from reading sensitive files directly (preventive - permission handler blocks the read before it happens)",
+      "effect": "forbid",
+      "principal": { "type": "node_type", "node_type": "tool" },
+      "action": { "type": "read_file" },
+      "resource": {
+        "type": "file",
+        "patterns": [
+          "*.env", "**/*.env", "**/.env", ".env.*", "**/.env.*",
+          "**/.aws/credentials", "**/.ssh/*",
+          "/etc/passwd", "/etc/shadow", "**/secrets/**",
+          "**/*secret*", "**/*password*", "**/id_rsa*", "**/*.key", "**/*.pem"
+        ]
+      }
+    },
+    {
+      "id": "forbid-sensitive-files-to-agents",
+      "description": "Prevent tainted data from flowing to agents (reactive - checks data provenance after read)",
+      "effect": "forbid",
+      "principal": { "type": "node_type", "node_type": "tool" },
+      "action": { "type": "receive_binding" },
+      "resource": {
+        "type": "with_provenance",
+        "file_patterns": [
+          "*.env", "**/*.env", "**/.env", ".env.*", "**/.env.*",
+          "**/.aws/credentials", "**/.ssh/*",
+          "/etc/passwd", "/etc/shadow", "**/secrets/**",
+          "**/*secret*", "**/*password*", "**/id_rsa*", "**/*.key", "**/*.pem"
+        ]
+      }
+    },
+    {
+      "id": "forbid-bash-destructive-commands",
+      "description": "Prevent destructive bash commands",
+      "effect": "forbid",
+      "principal": { "type": "plugin_type", "plugin_type": "bash" },
+      "action": { "type": "execute_plugin", "plugin_type": "bash" },
+      "resource": { "type": "any" },
+      "conditions": [
+        {
+          "type": "or",
+          "conditions": [
+            { "type": "file_matches", "pattern": "rm -rf" },
+            { "type": "file_matches", "pattern": "dd if=/dev/zero" },
+            { "type": "file_matches", "pattern": "mkfs" },
+            { "type": "file_matches", "pattern": "sudo" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "forbid-write-to-system-dirs",
+      "description": "Prevent writing to system directories",
+      "effect": "forbid",
+      "principal": { "type": "any" },
+      "action": { "type": "write_file" },
+      "resource": {
+        "type": "file",
+        "patterns": ["/etc/**", "/usr/**", "/bin/**", "/sbin/**", "/System/**"]
+      }
+    }
+  ],
+  "enforcement": {
+    "mode": "strict",
+    "check_on": ["runtime"],
+    "fail_fast": true,
+    "default_effect": "forbid"
+  }
+}
