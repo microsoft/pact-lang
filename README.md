@@ -55,7 +55,7 @@ Workflows are typed functions — the top-level unit of computation:
 
 ```
 workflow greet(name: String) -> String {
-    let greeting = tool "Hello {name}, how are you?"
+    let greeting: String = tool "Hello {name}, how are you?"
     user "Your greeting: {greeting}"
 }
 ```
@@ -149,11 +149,11 @@ Newlines separate expressions. `;` can also be used as an explicit separator (e.
 
 ```
 let x = user "Name?"
-let y = tool "Greet {x}"
+let y: String = tool "Greet {x}"
 user "Done: {y}"
 
 // same-line separation needs ;
-let a = user "A" ; let b = tool "B"
+let a = user "A" ; let b: String = tool "B"
 ```
 
 #### Control Flow
@@ -227,7 +227,7 @@ let prompt = "What is your name?";
 hadl! {
     workflow demo() -> String {
         let name = user #prompt                                  // variable
-        let resp = tool #make_description(&name)                 // function call
+        let resp: String = tool #make_description(&name)         // function call
         tool #(format!("Say goodbye to {}", "world"))            // complex expression
     }
 }

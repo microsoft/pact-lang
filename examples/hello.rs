@@ -7,7 +7,7 @@ async fn main() {
     let program = hadl! {
         workflow hello() -> String {
             let name = user "What is your name?"
-            let greeting = tool "Generate a warm, personalized greeting for {name}"
+            let greeting: String = tool "Generate a warm, personalized greeting for {name}"
             user "Here you go: {greeting}"
         }
     };

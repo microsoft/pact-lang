@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 syntax = { path = "../syntax" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full"] }
 thiserror = "2"
 
 [dev-dependencies]

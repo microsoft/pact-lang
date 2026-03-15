@@ -10,8 +10,8 @@ async fn main() {
     let program = hadl! {
         workflow antiquote_demo() -> String {
             let name = user #custom_prompt
-            let greeting = tool #tool_desc
-            let farewell = tool #(format!("Say goodbye to {}", "world"))
+            let greeting: String = tool #tool_desc
+            let farewell: String = tool #(format!("Say goodbye to {}", "world"))
             user "Here is your greeting: {greeting}"
         }
     };

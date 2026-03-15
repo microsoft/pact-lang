@@ -53,6 +53,7 @@ fn type_error_span(err: &typecheck::TypeError) -> proc_macro2::Span {
         | TypeError::BranchMismatch { span, .. }
         | TypeError::EmptyArrayNoContext { span, .. }
         | TypeError::HeterogeneousArray { span, .. }
-        | TypeError::WorkflowReturnMismatch { span, .. } => *span,
+        | TypeError::WorkflowReturnMismatch { span, .. }
+        | TypeError::ToolRequiresAnnotation { span, .. } => *span,
     }
 }

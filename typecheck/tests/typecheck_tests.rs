@@ -187,7 +187,7 @@ fn seq_returns_last() {
 fn await_passthrough() {
     ok(r#"
         workflow f() -> String {
-            let handle = tool "fetch"
+            let handle: String = tool "fetch"
             await handle
         }
     "#);
@@ -203,8 +203,20 @@ fn user_prompt_infers_string() {
 }
 
 #[test]
-fn tool_prompt_infers_string() {
+fn tool_oracle_in_return_position() {
+    // Tool as oracle: checked against workflow return type String.
     ok(r#"workflow f() -> String { tool "do it" }"#);
+}
+
+#[test]
+fn tool_requires_annotation() {
+    // Unannotated tool binding is a type error.
+    err(r#"
+        workflow f() -> String {
+            let x = tool "do it"
+            x
+        }
+    "#, "tool calls require a type annotation");
 }
 
 #[test]

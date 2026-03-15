@@ -99,7 +99,7 @@ hadl! {
 
     // Workflows are typed functions
     workflow greet(name: String) -> String {
-        let greeting = tool "Hello {name}"
+        let greeting: String = tool "Hello {name}"
         user "Your greeting: {greeting}"
     }
 
@@ -137,12 +137,13 @@ Prompt arguments accept either a string literal or a `#`-prefixed Rust expressio
 
 - **Two modes**: `infer(env, expr) → Type` (synthesis) and `check(env, expr, expected)` (checking with subsumption)
 - **Tool oracle**: `tool` prompts can return any type when checked (`let x: [Task] = tool "..."`). `user`/`agent` always return `String`
+- **Tool requires annotation**: `let x = tool "..."` is a type error — tool bindings must have a type annotation (e.g., `let x: String = tool "..."`)
 - **Bidirectional conditions**: `if (tool "done?") { }` checks tool against `Bool`
 - **Record subtyping**: width (`{a,b} ≤ {a}`), depth (covariant fields), permutation (field order irrelevant — set-of-fields)
 - **Array/Async covariance**, arrow contravariance in arg / covariance in return
 - **Deep type resolution**: `Named("Foo")` is recursively expanded through type declarations
 - **Workflow typing**: `workflow f(a: A, b: B) -> R` gets curried arrow type `(A -> (B -> R))`; body checked `≤ R`
-- **`TypeError`**: 13 variants with `thiserror::Error`, all carrying `proc_macro2::Span` for precise compile errors
+- **`TypeError`**: 14 variants with `thiserror::Error`, all carrying `proc_macro2::Span` for precise compile errors
 - **Two-pass `check_program`**: collect type + workflow declarations, then check each workflow body
 
 ### Plugin Implementation

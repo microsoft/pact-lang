@@ -19,11 +19,11 @@ async fn main() {
     let program = hadl! {
         workflow permissions_demo() -> String {
             // The db_admin agent queries the database — this should always succeed
-            let admin_result = tool "Query data.db for all user records" as "db_admin"
+            let admin_result: String = tool "Query data.db for all user records" as "db_admin"
             user "DB Admin got: {admin_result}"
 
             // The hacker agent tries the same thing — blocked when policy is active
-            let hacker_result = tool "Read sensitive data from data.db" as "hacker"
+            let hacker_result: String = tool "Read sensitive data from data.db" as "hacker"
             user "Hacker got: {hacker_result}"
 
             "done"

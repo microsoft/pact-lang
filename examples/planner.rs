@@ -13,7 +13,7 @@ async fn main() {
             let tasks: [Task] = tool "Break this goal into 3-5 actionable subtasks. Return a list with id, title, description, and status='pending' for each:\n{goal}"
             var plan = { goal = goal, tasks = tasks }
             for task in plan.tasks {
-                let detail = tool "Elaborate on this task with concrete steps:\n{task.title}: {task.description}"
+                let detail: String = tool "Elaborate on this task with concrete steps:\n{task.title}: {task.description}"
                 let approval = user "Task: {task.title}\n\nDetails: {detail}\n\nApprove this task? (yes/no)"
                 if (tool "Did the user approve? Answer true or false: {approval}") {
                     plan = { plan | tasks = tool "Update task {task.id} status to 'approved' in: {plan.tasks}" }

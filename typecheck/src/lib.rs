@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use proc_macro2::Span;
+use syn::spanned::Spanned;
 use thiserror::Error;
 
 use syntax::*;
@@ -131,6 +132,11 @@ pub enum TypeError {
     WorkflowReturnMismatch {
         body_ty: String,
         ret_ty: String,
+        span: Span,
+    },
+
+    #[error("tool calls require a type annotation (e.g., `let x: String = tool \"...\"`")]
+    ToolRequiresAnnotation {
         span: Span,
     },
 }
@@ -277,8 +283,16 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             Ok(Type::Unit)
         }
 
-        // --- Prompts default to String ---
-        Expr::User(_) | Expr::Tool { .. } | Expr::Agent { .. } => Ok(Type::String),
+        // --- Prompts ---
+        // User and agent always return String.
+        // Tool is an oracle — it requires a type annotation.
+        Expr::User(_) | Expr::Agent { .. } => Ok(Type::String),
+        Expr::Tool { prompt, .. } => Err(TypeError::ToolRequiresAnnotation {
+            span: match prompt {
+                syntax::Prompt::Lit(lit) => lit.span,
+                syntax::Prompt::Antiquote(expr) => span_of_syn(expr),
+            },
+        }),
 
         // --- Await ---
         Expr::Await(inner) => {
@@ -467,6 +481,60 @@ pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), Type
         }
     }
 
+    // Sequence: infer all but the last, check the last against expected.
+    if let Expr::Seq(exprs) = expr {
+        if let Some((last, init)) = exprs.split_last() {
+            for e in init {
+                infer(env, e)?;
+            }
+            return check(env, last, &expected);
+        }
+    }
+
+    // If-else: propagate expected type into both branches.
+    if let Expr::If { cond, then_body, else_body } = expr {
+        check(env, cond, &Type::Bool)?;
+        if let Some(else_expr) = else_body {
+            check(env, then_body, &expected)?;
+            check(env, else_expr, &expected)?;
+        } else {
+            // No else: side-effect only, then body can be anything.
+            let _ = infer(env, then_body).or_else(|_| check(env, then_body, &expected).map(|_| Type::Unit));
+        }
+        return Ok(());
+    }
+
+    // For: if checking against [T], check body against T.
+    if let Expr::For { item, collection, body } = expr {
+        let col_ty = infer(env, collection)?;
+        let col_ty = resolve(env, &col_ty)?;
+        match col_ty {
+            Type::Array(elem_ty) => {
+                env.bind(&item.name, *elem_ty, false);
+                if let Type::Array(expected_elem) = &expected {
+                    check(env, body, expected_elem)?;
+                } else {
+                    infer(env, body)?;
+                }
+                return Ok(());
+            }
+            other => {
+                return Err(TypeError::NotAnArray {
+                    found: other.to_string(),
+                    span: span_of(collection),
+                });
+            }
+        }
+    }
+
+    // While: body is side-effect, check condition and body with context.
+    if let Expr::While { cond, body } = expr {
+        check(env, cond, &Type::Bool)?;
+        // While body is a side-effect; try to infer, or check against Unit.
+        let _ = infer(env, body).or_else(|_| check(env, body, &Type::Unit).map(|_| Type::Unit));
+        return Ok(());
+    }
+
     let inferred = infer(env, expr)?;
     let inferred = resolve(env, &inferred)?;
 
@@ -564,4 +632,9 @@ fn span_of(expr: &Expr) -> Span {
         Expr::For { item, .. } => item.span,
         _ => Span::call_site(),
     }
+}
+
+/// Extract a span from a syn::Expr.
+fn span_of_syn(expr: &syn::Expr) -> Span {
+    expr.span()
 }

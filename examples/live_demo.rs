@@ -30,7 +30,7 @@ async fn main() {
 
     let program = hadl! {
         workflow live() -> String {
-            let answer = tool "What is 2 + 2? Reply with ONLY the number."
+            let answer: Size = tool "What is 2 + 2? Reply with ONLY the number."
             user "The answer is: {answer}"
         }
     };

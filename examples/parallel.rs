@@ -7,8 +7,8 @@ async fn main() {
     let program = hadl! {
         workflow parallel_demo() -> Size {
             let x = user "Enter a number:"
-            let doubled = tool "Compute {x} * 2"
-            let shifted = tool "Compute {x} + 10"
+            let doubled: String = tool "Compute {x} * 2"
+            let shifted: String = tool "Compute {x} + 10"
             let d = await doubled
             let s = await shifted
             let result: Size = tool "Compute {d} + {s}"

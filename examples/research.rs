@@ -8,13 +8,13 @@ async fn main() {
         type Finding = { source: String, summary: String }
 
         workflow research(topic: String) -> String {
-            let web = tool "Search the web for recent information about: {topic}" as "web_searcher"
-            let papers = tool "Search academic papers related to: {topic}" as "paper_searcher"
-            let docs = tool "Search technical documentation about: {topic}" as "doc_searcher"
+            let web: String = tool "Search the web for recent information about: {topic}" as "web_searcher"
+            let papers: String = tool "Search academic papers related to: {topic}" as "paper_searcher"
+            let docs: String = tool "Search technical documentation about: {topic}" as "doc_searcher"
             let web_results = await web
             let paper_results = await papers
             let doc_results = await docs
-            var synthesis = tool "Synthesize these research findings into a coherent report:\nWeb: {web_results}\nPapers: {paper_results}\nDocs: {doc_results}" as "synthesizer"
+            var synthesis: String = tool "Synthesize these research findings into a coherent report:\nWeb: {web_results}\nPapers: {paper_results}\nDocs: {doc_results}" as "synthesizer"
             var satisfied: Bool = false
             while (satisfied != true) {
                 let feedback = user "Here is the research report:\n{synthesis}\n\nAre you satisfied? (yes, or provide feedback)"
