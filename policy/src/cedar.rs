@@ -223,7 +223,7 @@ impl CedarValidator {
         match condition {
             Condition::FileMatches { pattern } => {
                 format!(
-                    "resource has command && resource.command.contains(\"{}\")",
+                    "resource has command && resource.command like \"*{}*\"",
                     pattern
                 )
             }

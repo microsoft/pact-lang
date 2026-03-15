@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "policies": [
+    {
+      "id": "permit-all-baseline",
+      "description": "Default permit so Cedar doesn't deny everything. Specific forbid policies override this.",
+      "effect": "permit",
+      "principal": { "type": "any" },
+      "action": { "type": "any" },
+      "resource": { "type": "any" }
+    },
+    {
+      "id": "forbid-hacker-db-access",
+      "description": "The hacker agent is forbidden from accessing data.db",
+      "effect": "forbid",
+      "principal": { "type": "node_type", "node_type": "hacker" },
+      "action": { "type": "any" },
+      "resource": { "type": "any" },
+      "conditions": [
+        { "type": "file_matches", "pattern": "data.db" }
+      ]
+    }
+  ],
+  "enforcement": {
+    "mode": "strict",
+    "fail_fast": true,
+    "default_effect": "forbid"
+  }
+}

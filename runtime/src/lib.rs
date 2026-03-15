@@ -1,62 +1,40 @@
-//! Runtime engine for executing HADL graphs.
+//! AST interpreter for HADL programs.
+//!
+//! Tree-walking evaluator over `syntax::Expr`.
 
-use copilot_sdk::{
-    Client, PermissionRequest, PermissionRequestResult, SessionConfig, SessionEventData, Tool,
-    ToolResultObject,
-};
-use graph::{Arg, Edge, EdgeKind, HadlGraph, SchemaType, State};
-use petgraph::graph::NodeIndex;
-use plugin::PluginManager;
-use policy::{
-    AuthTriplet, Action as PolicyAction, CedarValidator, DataLineage, EnforcementMode,
-    FileAccessType, Principal as PolicyPrincipal, Resource as PolicyResource,
-};
-use serde_json::Value as JsonValue;
+pub mod copilot;
+
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use types::{RuntimeEvent, Value};
-// Re-export RuntimeError for backward compatibility
-pub use types::RuntimeError;
 
-// Re-export plugin types for convenience
-pub use plugin::{PluginManager as PluginMgr, StateTrait};
+use policy::{AuthTriplet, CedarValidator, DataLineage, Principal, Action, Resource};
+use syntax::*;
+use types::{RuntimeError, RuntimeEvent, Value};
 
-/// Wrapper that attaches state context to a RuntimeError.
-#[derive(Debug, Error)]
-#[error("{inner}")]
-pub struct StatefulError {
-    #[source]
-    inner: RuntimeError,
-    state: Option<usize>,
-}
+pub use copilot::CopilotClient;
+pub use types::RuntimeError as RtError;
 
-impl StatefulError {
-    pub fn new(inner: RuntimeError, state: Option<usize>) -> Self {
-        Self { inner, state }
-    }
-
-    pub fn state(&self) -> Option<usize> {
-        self.state
-    }
-
-    pub fn inner(&self) -> &RuntimeError {
-        &self.inner
-    }
-}
+// ---------------------------------------------------------------------------
+// Input provider
+// ---------------------------------------------------------------------------
 
 /// Input provider trait for user interactions.
-#[async_trait::async_trait]
+#[async_trait]
 pub trait InputProvider: Send + Sync {
-    /// Prompts the user and returns their input as a string.
     async fn prompt(&self, message: &str) -> Result<String, RuntimeError>;
 }
 
 /// Simple stdin input provider for CLI usage.
 pub struct StdinInput;
 
-#[async_trait::async_trait]
+#[async_trait]
 impl InputProvider for StdinInput {
     async fn prompt(&self, message: &str) -> Result<String, RuntimeError> {
         println!("{}", message);
@@ -68,889 +46,776 @@ impl InputProvider for StdinInput {
     }
 }
 
-/// The HADL runtime executes graph-based agentic programs.
-pub struct HadlRuntime {
-    graph: HadlGraph,
-    current_node: Option<NodeIndex>,
-    /// Stores the output of each completed node (keyed by node index)
-    node_outputs: HashMap<usize, Value>,
-    event_tx: Option<mpsc::UnboundedSender<RuntimeEvent>>,
-    plugin_manager: Option<Arc<PluginManager>>,
-    /// Optional Cedar policy validator for runtime authorization checks.
-    cedar_validator: Option<Arc<CedarValidator>>,
-    /// Data lineage tracked during execution for provenance-based policy checks.
-    data_lineage: Option<Arc<RwLock<DataLineage>>>,
-    /// Policy enforcement mode (Strict, Audit, or Disabled).
-    enforcement_mode: EnforcementMode,
+// ---------------------------------------------------------------------------
+// Interpreter
+// ---------------------------------------------------------------------------
+
+/// Runtime context passed to the interpreter.
+pub struct InterpreterContext<I: InputProvider> {
+    pub input_provider: Arc<I>,
+    pub copilot_client: Option<Arc<CopilotClient>>,
+    pub policy_validator: Option<Arc<CedarValidator>>,
+    pub event_tx: Option<mpsc::UnboundedSender<RuntimeEvent>>,
 }
 
-impl HadlRuntime {
-    /// Creates a new runtime with the given graph.
-    pub fn new(graph: HadlGraph) -> Self {
+/// The tree-walking AST interpreter.
+pub struct Interpreter<I: InputProvider> {
+    /// Variable environment: name → (value, mutable?)
+    env: HashMap<String, (JsonValue, bool)>,
+    /// Monotonic counter for unique call-site IDs.
+    call_counter: usize,
+    ctx: InterpreterContext<I>,
+}
+
+impl<I: InputProvider> Interpreter<I> {
+    pub fn new(ctx: InterpreterContext<I>) -> Self {
         Self {
-            graph,
-            current_node: None,
-            node_outputs: HashMap::new(),
-            event_tx: None,
-            plugin_manager: None,
-            cedar_validator: None,
-            data_lineage: None,
-            enforcement_mode: EnforcementMode::Strict,
+            env: HashMap::new(),
+            call_counter: 0,
+            ctx,
         }
     }
 
-    /// Sets the plugin manager for executing plugin states.
-    pub fn with_plugins(mut self, manager: PluginManager) -> Self {
-        self.plugin_manager = Some(Arc::new(manager));
-        self
-    }
-
-    /// Sets the Cedar policy validator and data lineage for runtime authorization.
-    ///
-    /// When set, every tool call by the AI agent will be checked against
-    /// Cedar policies before execution. If a policy forbids the action,
-    /// the tool call is blocked.
-    pub fn with_policy(
-        mut self,
-        validator: CedarValidator,
-        lineage: DataLineage,
-        enforcement: EnforcementMode,
-    ) -> Self {
-        self.cedar_validator = Some(Arc::new(validator));
-        self.data_lineage = Some(Arc::new(RwLock::new(lineage)));
-        self.enforcement_mode = enforcement;
-        self
-    }
-
-    /// Returns a reference to the plugin manager, if set.
-    pub fn plugin_manager(&self) -> Option<&Arc<PluginManager>> {
-        self.plugin_manager.as_ref()
-    }
-
-    /// Returns a reference to the graph.
-    pub fn graph(&self) -> &HadlGraph {
-        &self.graph
-    }
-
-    /// Returns the current node being executed.
-    pub fn current_node(&self) -> Option<NodeIndex> {
-        self.current_node
-    }
-
-    /// Subscribe to runtime events.
-    pub fn subscribe(&mut self) -> mpsc::UnboundedReceiver<RuntimeEvent> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.event_tx = Some(tx);
-        rx
-    }
-
-    /// Emit an event to subscribers.
     fn emit(&self, event: RuntimeEvent) {
-        if let Some(tx) = &self.event_tx {
+        if let Some(tx) = &self.ctx.event_tx {
             let _ = tx.send(event);
         }
     }
 
-    /// Run the graph to completion with the given input provider.
-    pub async fn run<I: InputProvider>(
-        &mut self,
-        input_provider: &I,
-        client: &Client,
-    ) -> Result<Value, StatefulError> {
+    /// Run a full program: evaluate the first workflow with no arguments.
+    pub async fn run(&mut self, program: &Program) -> Result<JsonValue, InterpreterError> {
+        // Find the first (or only) workflow
+        let wf = program.declarations.iter().find_map(|d| match d {
+            Declaration::Workflow(w) => Some(w),
+            _ => None,
+        }).ok_or(InterpreterError::NoWorkflow)?;
+
         self.emit(RuntimeEvent::Started);
+        self.emit(RuntimeEvent::WorkflowEntered(wf.name.name.clone()));
 
-        let start = self.graph.start_node().ok_or_else(|| StatefulError::new(RuntimeError::NoStartNode, None))?;
-        self.current_node = Some(start);
-        self.emit(RuntimeEvent::NodeEntered(start));
+        let result = self.eval(&wf.body).await?;
 
-        loop {
-            let node = self.current_node.ok_or_else(|| StatefulError::new(RuntimeError::InvalidNode, None))?;
-            let current_state = Some(node.index());
-            let state = self
-                .graph
-                .get_state(node)
-                .ok_or_else(|| StatefulError::new(RuntimeError::InvalidNode, current_state))?;
-
-            // Collect inputs for this node from predecessor outputs
-            let inputs = self.collect_inputs(node);
-
-            let result = match state.clone() {
-                State::User { prompt, inputs: input_args, output } => {
-                    self.execute_user_state(node, &prompt, &input_args, &output, &inputs, input_provider)
-                        .await
-                }
-                State::Tool { description, policies, inputs: input_args, output } => {
-                    self.execute_tool_state(&description, &policies, &input_args, &output, &inputs, client)
-                        .await
-                }
-                State::Plugin { plugin_type, command, inputs: _input_args, output } => {
-                    self.execute_plugin_state(&plugin_type, &command, &output, &inputs)
-                        .await
-                }
-            };
-
-            let (result, edge) = result.map_err(|e| StatefulError::new(e, current_state))?;
-
-            // Store the output for this node
-            self.node_outputs.insert(node.index(), result.clone());
-
-            // Update data lineage: compute provenance from predecessor nodes
-            if let Some(ref lineage) = self.data_lineage {
-                let predecessor_ids: Vec<usize> = self
-                    .graph
-                    .incoming_edges(node)
-                    .iter()
-                    .map(|(source, _)| source.index())
-                    .collect();
-                let mut lineage = lineage.write().unwrap();
-                lineage.compute_node_provenance(node.index(), &predecessor_ids);
-
-                // For plugin states, add file provenance from the command
-                if let Some(State::Plugin { command, .. }) =
-                    self.graph.get_state(node).cloned()
-                {
-                    if let Some(file_path) = extract_file_path_from_command(&command) {
-                        if let Some(prov) =
-                            lineage.get_node_provenance(node.index()).cloned()
-                        {
-                            let mut updated = prov;
-                            updated.source_files.insert(file_path);
-                            lineage.set_node_provenance(node.index(), updated);
-                        }
-                    }
-                }
-            }
-
-            if let Some(next) = self.graph.follow_edge(node, edge.kind) {
-                self.current_node = Some(next);
-                self.emit(RuntimeEvent::NodeEntered(next));
-            } else {
-                self.emit(RuntimeEvent::Completed(result.clone()));
-                return Ok(result);
-            }
-        }
+        self.emit(RuntimeEvent::Completed(Value::new(result.clone())));
+        Ok(result)
     }
 
-    /// Collect inputs for a node from its predecessor outputs.
-    fn collect_inputs(&self, node: NodeIndex) -> HashMap<String, Value> {
-        let mut inputs = HashMap::new();
-        
-        for (source, edge) in self.graph.incoming_edges(node) {
-            if let Some(output) = self.node_outputs.get(&source.index()) {
-                inputs.insert(edge.binding.clone(), output.clone());
+    /// Evaluate an expression, returning a JSON value.
+    pub fn eval<'a>(&'a mut self, expr: &'a Expr) -> Pin<Box<dyn Future<Output = Result<JsonValue, InterpreterError>> + 'a>> {
+        Box::pin(async move {
+        match expr {
+            // --- Literals ---
+            Expr::StringLit(lit) => Ok(JsonValue::String(lit.value.clone())),
+            Expr::SizeLit { value, .. } => Ok(JsonValue::Number((*value).into())),
+            Expr::BoolLit { value, .. } => Ok(JsonValue::Bool(*value)),
+
+            // --- Variable lookup ---
+            Expr::Var(ident) => {
+                self.env.get(&ident.name)
+                    .map(|(v, _)| v.clone())
+                    .ok_or_else(|| InterpreterError::UndefinedVariable(ident.name.clone()))
             }
-        }
-        
-        inputs
-    }
 
-    async fn execute_user_state<I: InputProvider>(
-        &self,
-        node: NodeIndex,
-        prompt: &str,
-        _input_args: &[Arg],
-        output_schema: &SchemaType,
-        _inputs: &HashMap<String, Value>,
-        input_provider: &I,
-    ) -> Result<(Value, Edge), RuntimeError> {
-        self.emit(RuntimeEvent::UserPrompt(prompt.to_string()));
-
-        let input = input_provider.prompt(prompt).await?;
-
-        let json_value: JsonValue = serde_json::from_str(&input).unwrap_or_else(|_| {
-            match output_schema {
-                SchemaType::String { .. } => JsonValue::String(input.clone()),
-                SchemaType::Boolean => {
-                    match input.to_lowercase().as_str() {
-                        "true" | "yes" | "y" | "1" => JsonValue::Bool(true),
-                        "false" | "no" | "n" | "0" => JsonValue::Bool(false),
-                        _ => JsonValue::String(input.clone()),
-                    }
-                }
-                _ => JsonValue::String(input.clone()),
+            // --- Let / Var binding ---
+            Expr::Let { name, value, mutable, .. } => {
+                let val = self.eval(value).await?;
+                self.env.insert(name.name.clone(), (val, *mutable));
+                Ok(JsonValue::Null)
             }
-        });
 
-        let value = Value::new(json_value);
-
-        match value.validate(output_schema) {
-            Ok(()) => {
-                self.emit(RuntimeEvent::UserInput(value.clone()));
-                
-                // Check if this node has an Err edge (making it a choice/confirmation node)
-                let has_err_edge = self.graph.follow_edge(node, EdgeKind::Err).is_some();
-                
-                let edge = match value.inner() {
-                    JsonValue::Bool(b) => {
-                        if *b { 
-                            Edge::ok("result") 
-                        } else { 
-                            Edge::err("error") 
-                        }
+            // --- Assignment ---
+            Expr::Assign { target, value } => {
+                let val = self.eval(value).await?;
+                match self.env.get(&target.name) {
+                    Some((_, true)) => {
+                        self.env.insert(target.name.clone(), (val, true));
+                        Ok(JsonValue::Null)
                     }
-                    JsonValue::String(s) if has_err_edge => {
-                        // Only apply confirmation logic if this node has an Err edge
-                        let lower = s.to_lowercase();
-                        if lower == "yes" || lower == "ok" || lower == "y" || lower == "true" {
-                            Edge::ok("result")
-                        } else {
-                            Edge::err("error")
-                        }
-                    }
-                    _ => Edge::ok("result"),
-                };
-                Ok((value, edge))
-            }
-            Err(e) => {
-                self.emit(RuntimeEvent::Error(e.to_string()));
-                Ok((value, Edge::err("error")))
-            }
-        }
-    }
-
-    async fn execute_tool_state(
-        &self,
-        description: &str,
-        node_policies: &[String],
-        _input_args: &[Arg],
-        output_schema: &SchemaType,
-        inputs: &HashMap<String, Value>,
-        client: &Client,
-    ) -> Result<(Value, Edge), RuntimeError> {
-        self.emit(RuntimeEvent::ToolExecuting(description.to_string()));
-
-        // Resolve the active validator based on the node's `policies` array:
-        //   []        → no policies enforced (None)
-        //   ["*"]     → all policies (full validator)
-        //   ["id",..]  → only those specific policy IDs
-        let active_validator = if node_policies.is_empty() {
-            eprintln!("[Policy DEBUG] Node has no policies — enforcement disabled for this node");
-            None
-        } else if node_policies.iter().any(|p| p == "*") {
-            eprintln!("[Policy DEBUG] Node uses wildcard — all policies active");
-            self.cedar_validator.clone()
-        } else {
-            eprintln!("[Policy DEBUG] Node scoped to policies: {:?}", node_policies);
-            self.cedar_validator
-                .as_ref()
-                .and_then(|v| v.filtered(node_policies).ok().map(Arc::new))
-                .or_else(|| self.cedar_validator.clone())
-        };
-
-        // Convert SchemaType to JSON for the Copilot SDK
-        let schema_json: JsonValue = output_schema.clone().into();
-
-        let tool = Tool::new("hadl_tool")
-            .description(description)
-            .schema(schema_json.clone());
-
-        // Enable the SDK permission flow when policies are active.
-        // This tells the Copilot CLI to send "permission.request" before each
-        // tool call, so our handler can evaluate Cedar policies.
-        let has_policies = active_validator.is_some();
-        let config = SessionConfig {
-            tools: vec![tool.clone()],
-            request_permission: if has_policies { Some(true) } else { None },
-            ..Default::default()
-        };
-
-        if has_policies {
-            eprintln!("[Policy DEBUG] Session created with request_permission: true");
-        }
-
-        let session = client.create_session(config).await
-            .map_err(|e| RuntimeError::CopilotSdk(e.to_string()))?;
-
-        // Shared flag: when a policy violation occurs in Strict mode,
-        // the handler stores the violation message here. The event loop
-        // checks this after each event and terminates immediately.
-        let policy_violation: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-
-        // Tool handler with policy enforcement for custom tool output fields.
-        //
-        // The Copilot SDK permission handler only fires for built-in CLI tools
-        // (Read, Write, Bash). Custom-registered tools like hadl_tool go directly
-        // to this handler. We walk the full argument JSON tree recursively, checking
-        // every field name against Cedar policies. This is tool-agnostic: it works
-        // for any custom tool, not just hadl_tool, and catches sensitive fields at
-        // any nesting depth.
-        let handler: copilot_sdk::ToolHandler = if let (Some(ref validator), Some(ref lineage)) =
-            (active_validator.clone(), self.data_lineage.clone())
-        {
-            let validator = validator.clone();
-            let lineage = lineage.clone();
-            let enforcement_mode = self.enforcement_mode;
-            let node_id = self.current_node.map(|n| n.index()).unwrap_or(0);
-            let violation_flag = policy_violation.clone();
-
-            Arc::new(move |name, args| {
-                eprintln!("[Policy DEBUG] Tool handler called: tool='{}', args={}", name, args);
-
-                if enforcement_mode != EnforcementMode::Disabled {
-                    // Walk all fields recursively (nested objects, arrays)
-                    let fields = collect_field_names(&args, "");
-                    eprintln!("[Policy DEBUG]   fields found: {:?}",
-                        fields.iter().map(|(_, path)| path.as_str()).collect::<Vec<_>>());
-
-                    let lineage_guard = lineage.read().unwrap();
-                    for (leaf_name, full_path) in &fields {
-                        let triplet = AuthTriplet::new(
-                            PolicyPrincipal::new(node_id, "tool"),
-                            PolicyAction::ReceiveBinding {
-                                binding_name: leaf_name.clone(),
-                                from_node: node_id,
-                            },
-                            PolicyResource::Binding {
-                                name: leaf_name.clone(),
-                                from_node: node_id,
-                                to_node: node_id,
-                            },
-                        );
-                        match validator.validate_request(&triplet, &lineage_guard) {
-                            Ok(()) => {
-                                eprintln!("[Policy DEBUG]   '{}': ALLOWED", full_path);
-                            }
-                            Err((policy_id, reason)) => {
-                                if enforcement_mode == EnforcementMode::Audit {
-                                    eprintln!(
-                                        "[Policy AUDIT] field '{}' (at '{}'): {} - {}",
-                                        leaf_name, full_path, policy_id, reason
-                                    );
-                                } else {
-                                    let msg = format!(
-                                        "field '{}' (at '{}') forbidden by policy '{}'",
-                                        leaf_name, full_path, policy_id
-                                    );
-                                    eprintln!("[Policy DENIED] {}", msg);
-                                    // Signal the event loop to terminate
-                                    if let Ok(mut flag) = violation_flag.lock() {
-                                        *flag = Some(msg.clone());
-                                    }
-                                    return ToolResultObject::text(format!(
-                                        "ERROR: Policy violation. {}. Terminating.",
-                                        msg
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-                ToolResultObject::text(serde_json::to_string_pretty(&args).unwrap_or_default())
-            })
-        } else {
-            Arc::new(move |name, args| {
-                eprintln!("[Policy DEBUG] Tool handler called (no policies): tool='{}', args={}", name, args);
-                ToolResultObject::text(serde_json::to_string_pretty(&args).unwrap_or_default())
-            })
-        };
-
-        session
-            .register_tool_with_handler(tool, Some(handler))
-            .await;
-
-        // Register permission handler for runtime policy enforcement.
-        // The Copilot CLI sends "permission.request" before each tool call
-        // (because we set request_permission: true above). This handler
-        // evaluates Cedar policies and returns approved/denied.
-        if let (Some(validator), Some(lineage)) =
-            (active_validator.clone(), self.data_lineage.clone())
-        {
-            let node_id = self
-                .current_node
-                .map(|n| n.index())
-                .unwrap_or(0);
-            let enforcement_mode = self.enforcement_mode;
-            let violation_flag = policy_violation.clone();
-
-            eprintln!("[Policy DEBUG] Permission handler registered (node_id={}, mode={:?})", node_id, enforcement_mode);
-
-            session
-                .register_permission_handler(move |req: &PermissionRequest| {
-                    eprintln!("[Policy DEBUG] >>> Permission handler invoked <<<");
-                    eprintln!("[Policy DEBUG]   kind: {}", req.kind);
-                    eprintln!("[Policy DEBUG]   extension_data keys: {:?}", req.extension_data.keys().collect::<Vec<_>>());
-                    if let Some(raw) = serde_json::to_string_pretty(&req.extension_data).ok() {
-                        eprintln!("[Policy DEBUG]   extension_data: {}", raw);
-                    }
-
-                    // If enforcement is disabled, always approve.
-                    if enforcement_mode == EnforcementMode::Disabled {
-                        eprintln!("[Policy DEBUG]   → APPROVED (enforcement disabled)");
-                        return PermissionRequestResult::approved();
-                    }
-
-                    // The CLI sends permission requests with:
-                    //   kind: "read" | "write" | "shell" | "edit" | ...
-                    //   extension_data.path: file path (for read/write/edit)
-                    //   extension_data.fullCommandText: shell command (for shell)
-                    //   extension_data.commands: array of {identifier, readOnly} (for shell)
-                    //   extension_data.toolName: tool name (alternative format)
-                    let kind = req.kind.to_lowercase();
-                    let tool_name = req
-                        .extension_data
-                        .get("toolName")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&kind);
-
-                    // Extract the resource path from extension_data.
-                    // For read/write/edit: the CLI sends "path" directly.
-                    // For shell: the CLI sends "fullCommandText".
-                    let resource_path = req
-                        .extension_data
-                        .get("path")
-                        .or_else(|| req.extension_data.get("file_path"))
-                        .or_else(|| req.extension_data.get("filePath"))
-                        .or_else(|| req.extension_data.get("fullCommandText"))
-                        .or_else(|| req.extension_data.get("command"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-
-                    eprintln!("[Policy DEBUG]   kind='{}', tool='{}', resource='{}'", kind, tool_name, resource_path);
-
-                    // Map kind → HADL triplet
-                    let principal = PolicyPrincipal::new(node_id, "tool");
-                    let (action, resource) = match kind.as_str() {
-                        "read" | "glob" | "grep" => (
-                            PolicyAction::ReadFile {
-                                command: tool_name.to_string(),
-                            },
-                            PolicyResource::File {
-                                path_pattern: resource_path.to_string(),
-                                access_type: FileAccessType::Read,
-                            },
-                        ),
-                        "write" | "edit" => (
-                            PolicyAction::WriteFile {
-                                command: tool_name.to_string(),
-                            },
-                            PolicyResource::File {
-                                path_pattern: resource_path.to_string(),
-                                access_type: FileAccessType::Write,
-                            },
-                        ),
-                        "bash" | "shell" | "execute" => (
-                            PolicyAction::ExecutePlugin {
-                                plugin_type: "bash".to_string(),
-                                command: resource_path.to_string(),
-                            },
-                            PolicyResource::NodeOutput { node_id },
-                        ),
-                        // Unknown kind — use the tool_name-based mapping as fallback
-                        _ => map_tool_to_triplet(tool_name, resource_path, node_id),
-                    };
-
-                    let triplet = AuthTriplet::new(principal, action, resource);
-                    let lineage_guard = lineage.read().unwrap();
-
-                    match validator.validate_request(&triplet, &lineage_guard) {
-                        Ok(()) => {
-                            // For shell commands, also check if the command reads
-                            // sensitive files (e.g. "cat .env"). This prevents the
-                            // agent from bypassing read policies via shell.
-                            if kind == "shell" || kind == "bash" {
-                                if let Some(file_path) = extract_file_path_from_command(resource_path) {
-                                    eprintln!("[Policy DEBUG]   shell reads file '{}', checking read policy", file_path);
-                                    let read_triplet = AuthTriplet::new(
-                                        PolicyPrincipal::new(node_id, "tool"),
-                                        PolicyAction::ReadFile {
-                                            command: "shell".to_string(),
-                                        },
-                                        PolicyResource::File {
-                                            path_pattern: file_path.clone(),
-                                            access_type: FileAccessType::Read,
-                                        },
-                                    );
-                                    match validator.validate_request(&read_triplet, &lineage_guard) {
-                                        Ok(()) => {}
-                                        Err((policy_id, reason)) => {
-                                            if enforcement_mode == EnforcementMode::Audit {
-                                                eprintln!(
-                                                    "[Policy AUDIT] {} - {} (shell reads '{}')",
-                                                    policy_id, reason, file_path
-                                                );
-                                            } else {
-                                                let msg = format!(
-                                                    "{} - {} (shell reads '{}')",
-                                                    policy_id, reason, file_path
-                                                );
-                                                eprintln!("[Policy DENIED] {}", msg);
-                                                if let Ok(mut flag) = violation_flag.lock() {
-                                                    *flag = Some(msg);
-                                                }
-                                                return PermissionRequestResult::denied();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            eprintln!("[Policy DEBUG]   → APPROVED (kind='{}')", kind);
-                            PermissionRequestResult::approved()
-                        }
-                        Err((policy_id, reason)) => {
-                            if enforcement_mode == EnforcementMode::Audit {
-                                eprintln!(
-                                    "[Policy AUDIT] {} - {} (kind='{}', resource='{}')",
-                                    policy_id, reason, kind, resource_path
-                                );
-                                PermissionRequestResult::approved()
-                            } else {
-                                let msg = format!(
-                                    "{} - {} (kind='{}', resource='{}')",
-                                    policy_id, reason, kind, resource_path
-                                );
-                                eprintln!("[Policy DENIED] {}", msg);
-                                if let Ok(mut flag) = violation_flag.lock() {
-                                    *flag = Some(msg);
-                                }
-                                PermissionRequestResult::denied()
-                            }
-                        }
-                    }
-                })
-                .await;
-        }
-
-        let mut events = session.subscribe();
-
-        // Format inputs for the prompt
-        let inputs_str = serde_json::to_string_pretty(
-            &inputs.iter().map(|(k, v)| (k.clone(), v.inner().clone())).collect::<HashMap<_, _>>()
-        ).unwrap_or_default();
-        let schema_str = serde_json::to_string_pretty(&schema_json).unwrap_or_default();
-        let prompt = format!(
-            "Inputs from previous steps:\n{}\n\n\
-             Your task: {}\n\n\
-             You have access to tools for reading files (Read), writing files (Write), \
-             and running shell commands (Bash). Use them as needed to complete your task.\n\n\
-             When you have your final result, you MUST call the 'hadl_tool' function with \
-             arguments matching this JSON schema:\n{}\n\n\
-             Do not return empty objects. Think step by step, use tools to gather \
-             information, then call hadl_tool with the complete result.",
-            inputs_str, description, schema_str
-        );
-
-        session.send(prompt).await
-            .map_err(|e| RuntimeError::CopilotSdk(e.to_string()))?;
-
-        let mut tool_result: Option<JsonValue> = None;
-
-        while let Ok(event) = events.recv().await {
-            // Check if a policy violation was flagged by a handler.
-            // If so, terminate immediately — don't let the agent retry.
-            if let Ok(flag) = policy_violation.lock() {
-                if let Some(ref msg) = *flag {
-                    let err_msg = format!("Execution terminated: {}", msg);
-                    self.emit(RuntimeEvent::Error(err_msg.clone()));
-                    return Err(RuntimeError::PolicyViolation(err_msg));
+                    Some((_, false)) => Err(InterpreterError::AssignToImmutable(target.name.clone())),
+                    None => Err(InterpreterError::UndefinedVariable(target.name.clone())),
                 }
             }
 
-            match &event.data {
-                SessionEventData::AssistantReasoningDelta(reasoning) => {
-                    self.emit(RuntimeEvent::ReasoningDelta(
-                        reasoning.delta_content.clone(),
-                    ));
+            // --- Sequencing ---
+            Expr::Seq(exprs) => {
+                let mut result = JsonValue::Null;
+                for e in exprs {
+                    result = self.eval(e).await?;
                 }
-                SessionEventData::AssistantReasoning(reasoning) => {
-                    self.emit(RuntimeEvent::Reasoning(reasoning.content.clone()));
-                }
-                SessionEventData::AssistantMessageDelta(delta) => {
-                    self.emit(RuntimeEvent::AssistantDelta(delta.delta_content.clone()));
-                }
-                SessionEventData::ToolExecutionComplete(tool_data) => {
-                    if let Some(result_content) = &tool_data.result {
-                        let result_str = &result_content.content;
-                        if let Ok(parsed) = serde_json::from_str::<JsonValue>(result_str) {
-                            tool_result = Some(parsed);
-                        } else {
-                            tool_result = Some(JsonValue::String(result_str.clone()));
-                        }
-                    }
-                }
-                SessionEventData::SessionIdle(_) => break,
-                SessionEventData::SessionError(err) => {
-                    self.emit(RuntimeEvent::Error(err.message.clone()));
-                    return Err(RuntimeError::CopilotSdk(err.message.clone()));
-                }
-                _ => {}
+                Ok(result)
             }
-        }
 
-        let result = Value::new(tool_result.unwrap_or(JsonValue::Null));
-        self.emit(RuntimeEvent::ToolComplete(result.clone()));
-        Ok((result, Edge::ok("result")))
-    }
-
-    async fn execute_plugin_state(
-        &self,
-        plugin_type: &str,
-        command: &str,
-        output_schema: &SchemaType,
-        inputs: &HashMap<String, Value>,
-    ) -> Result<(Value, Edge), RuntimeError> {
-        self.emit(RuntimeEvent::PluginExecuting(
-            plugin_type.to_string(),
-            command.to_string(),
-        ));
-
-        let plugin_manager = self
-            .plugin_manager
-            .as_ref()
-            .ok_or_else(|| RuntimeError::PluginNotFound(plugin_type.to_string()))?;
-
-        // Create channel for plugin events
-        let (tx, mut rx) = mpsc::unbounded_channel::<RuntimeEvent>();
-
-        // Spawn task to forward plugin events to the main event bus
-        let event_tx = self.event_tx.clone();
-        tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                if let Some(ref bus) = event_tx {
-                    let _ = bus.send(event);
-                }
+            // --- Prompts ---
+            Expr::User(prompt) => {
+                let msg = self.interpolate_prompt(prompt);
+                self.emit(RuntimeEvent::UserPrompt(msg.clone()));
+                let input = self.ctx.input_provider.prompt(&msg).await
+                    .map_err(InterpreterError::Runtime)?;
+                let val = JsonValue::String(input.clone());
+                self.emit(RuntimeEvent::UserInput(Value::new(val.clone())));
+                Ok(val)
             }
-        });
-
-        let result = plugin_manager
-            .execute(plugin_type, command, inputs, output_schema, tx)
-            .await?;
-
-        self.emit(RuntimeEvent::PluginComplete(result.clone()));
-        Ok((result, Edge::ok("result")))
-    }
-}
-
-/// Extract a file path from common shell commands (e.g. "cat secrets/.env").
-/// Returns an absolute path when possible (for glob pattern matching).
-fn extract_file_path_from_command(command: &str) -> Option<String> {
-    let parts: Vec<&str> = command.split_whitespace().collect();
-    if parts.len() >= 2 {
-        let cmd = parts[0];
-        if ["cat", "head", "tail", "less", "more", "grep", "read", "source", "wc"]
-            .contains(&cmd)
-        {
-            let raw_path = parts.last().unwrap().to_string();
-            // Resolve relative paths to absolute for glob matching
-            let path = std::path::Path::new(&raw_path);
-            if path.is_relative() {
-                if let Ok(abs) = std::env::current_dir().map(|cwd| cwd.join(path)) {
-                    return Some(abs.to_string_lossy().to_string());
-                }
-            }
-            return Some(raw_path);
-        }
-    }
-    None
-}
-
-/// Recursively collect all field names from a JSON value.
-///
-/// Walks the full JSON tree (nested objects, arrays) and returns every
-/// field name encountered. This ensures policies like
-/// `binding_name_matches: "password"` catch the field regardless of
-/// nesting depth — whether it's top-level `{ "password": "..." }` or
-/// nested inside `{ "user": { "password": "..." } }`.
-///
-/// Returns `(leaf_name, dot_path)` pairs. The leaf name is what gets
-/// checked against `BindingNameMatches` policies; the full path is
-/// logged for debugging.
-fn collect_field_names(value: &JsonValue, prefix: &str) -> Vec<(String, String)> {
-    let mut fields = Vec::new();
-    match value {
-        JsonValue::Object(map) => {
-            for (key, val) in map {
-                let path = if prefix.is_empty() {
-                    key.clone()
+            Expr::Tool { prompt, principal } => {
+                let desc = self.interpolate_prompt(prompt);
+                let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("tool");
+                self.check_policy(name, &desc)?;
+                self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
+                let result = if let Some(client) = &self.ctx.copilot_client {
+                    client.tool_call(&desc).await
+                        .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
                 } else {
-                    format!("{}.{}", prefix, key)
+                    JsonValue::String(format!("[tool result for: {desc}]"))
                 };
-                fields.push((key.clone(), path.clone()));
-                // Recurse into nested structures
-                fields.extend(collect_field_names(val, &path));
+                self.emit(RuntimeEvent::ToolComplete(Value::new(result.clone())));
+                Ok(result)
             }
-        }
-        JsonValue::Array(arr) => {
-            for (i, val) in arr.iter().enumerate() {
-                let path = format!("{}[{}]", prefix, i);
-                fields.extend(collect_field_names(val, &path));
+            Expr::Agent { prompt, principal } => {
+                let instruction = self.interpolate_prompt(prompt);
+                let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("agent");
+                self.check_policy(name, &instruction)?;
+                self.emit(RuntimeEvent::ToolExecuting(instruction.clone()));
+                let result = if let Some(client) = &self.ctx.copilot_client {
+                    client.agent_call(&instruction).await
+                        .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
+                } else {
+                    JsonValue::String(format!("[agent result for: {instruction}]"))
+                };
+                self.emit(RuntimeEvent::ToolComplete(Value::new(result.clone())));
+                Ok(result)
             }
+
+            // --- If ---
+            Expr::If { cond, then_body, else_body } => {
+                let c = self.eval(cond).await?;
+                if as_bool(&c)? {
+                    self.eval(then_body).await
+                } else if let Some(else_expr) = else_body {
+                    self.eval(else_expr).await
+                } else {
+                    Ok(JsonValue::Null)
+                }
+            }
+
+            // --- While ---
+            Expr::While { cond, body } => {
+                loop {
+                    let c = self.eval(cond).await?;
+                    if !as_bool(&c)? {
+                        break;
+                    }
+                    self.eval(body).await?;
+                }
+                Ok(JsonValue::Null)
+            }
+
+            // --- For ---
+            Expr::For { item, collection, body } => {
+                let col = self.eval(collection).await?;
+                let arr = col.as_array()
+                    .ok_or_else(|| InterpreterError::TypeMismatch("expected array".into()))?;
+                let mut results = Vec::new();
+                for elem in arr.clone() {
+                    self.env.insert(item.name.clone(), (elem, false));
+                    let r = self.eval(body).await?;
+                    results.push(r);
+                }
+                Ok(JsonValue::Array(results))
+            }
+
+            // --- Await ---
+            Expr::Await(inner) => {
+                // With async removed, await simply evaluates its argument.
+                self.eval(inner).await
+            }
+
+            // --- Array ---
+            Expr::Array(elems) => {
+                let mut arr = Vec::new();
+                for e in elems {
+                    arr.push(self.eval(e).await?);
+                }
+                Ok(JsonValue::Array(arr))
+            }
+
+            // --- Record ---
+            Expr::Record(fields) => {
+                let mut map = serde_json::Map::new();
+                for fi in fields {
+                    let val = self.eval(&fi.value).await?;
+                    map.insert(fi.name.name.clone(), val);
+                }
+                Ok(JsonValue::Object(map))
+            }
+
+            // --- Record update ---
+            Expr::RecordUpdate { base, updates } => {
+                let mut obj = self.eval(base).await?;
+                let map = obj.as_object_mut()
+                    .ok_or_else(|| InterpreterError::TypeMismatch("expected record".into()))?;
+                for upd in updates {
+                    let val = self.eval(&upd.value).await?;
+                    map.insert(upd.name.name.clone(), val);
+                }
+                Ok(obj)
+            }
+
+            // --- Field access ---
+            Expr::FieldAccess { base, field } => {
+                let obj = self.eval(base).await?;
+                obj.get(&field.name)
+                    .cloned()
+                    .ok_or_else(|| InterpreterError::FieldNotFound(field.name.clone()))
+            }
+
+            // --- Index ---
+            Expr::Index { base, index } => {
+                let arr = self.eval(base).await?;
+                let idx = self.eval(index).await?;
+                let i = idx.as_u64()
+                    .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))?;
+                arr.get(i as usize)
+                    .cloned()
+                    .ok_or_else(|| InterpreterError::IndexOutOfBounds(i as usize))
+            }
+
+            // --- Comparisons ---
+            Expr::Eq(l, r) => {
+                let lv = self.eval(l).await?;
+                let rv = self.eval(r).await?;
+                Ok(JsonValue::Bool(lv == rv))
+            }
+            Expr::NotEq(l, r) => {
+                let lv = self.eval(l).await?;
+                let rv = self.eval(r).await?;
+                Ok(JsonValue::Bool(lv != rv))
+            }
+            Expr::Lt(l, r) => cmp_op(self, l, r, |a, b| a < b).await,
+            Expr::Le(l, r) => cmp_op(self, l, r, |a, b| a <= b).await,
+            Expr::Gt(l, r) => cmp_op(self, l, r, |a, b| a > b).await,
+            Expr::Ge(l, r) => cmp_op(self, l, r, |a, b| a >= b).await,
         }
-        _ => {}
+        }) // Box::pin(async move { ... })
     }
-    fields
+
+    // -----------------------------------------------------------------------
+    // Policy enforcement
+    // -----------------------------------------------------------------------
+
+    /// Check Cedar policy before executing a tool or agent call.
+    /// No-op if no policy validator is configured.
+    fn check_policy(&mut self, principal_name: &str, description: &str) -> Result<(), InterpreterError> {
+        if let Some(validator) = &self.ctx.policy_validator {
+            let call_id = self.call_counter;
+            self.call_counter += 1;
+            let principal = Principal::new(call_id, principal_name);
+            let (action, resource) = if principal_name == "agent" || principal_name.ends_with("_agent") {
+                (
+                    Action::InvokeAgent { description: description.to_string() },
+                    Resource::NodeOutput { node_id: call_id },
+                )
+            } else {
+                (
+                    Action::ExecutePlugin {
+                        plugin_type: "copilot".to_string(),
+                        command: description.to_string(),
+                    },
+                    Resource::NodeOutput { node_id: call_id },
+                )
+            };
+            let triplet = AuthTriplet::new(principal, action, resource);
+            let lineage = DataLineage::default();
+            validator.validate_request(&triplet, &lineage)
+                .map_err(|(policy_id, reason)| {
+                    let msg = format!("denied by policy {policy_id}: {reason}");
+                    self.emit(RuntimeEvent::Error(msg.clone()));
+                    InterpreterError::PolicyViolation(msg)
+                })
+        } else {
+            Ok(())
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // String interpolation
+    // -----------------------------------------------------------------------
+
+    /// Interpolate `{var}` references in a prompt string.
+    fn interpolate_prompt(&self, prompt: &Prompt) -> String {
+        match prompt {
+            Prompt::Lit(lit) => self.interpolate_str(&lit.value),
+            Prompt::Antiquote(_) => {
+                // Antiquoted Rust expressions are opaque at interpretation time.
+                // They would need codegen support to work properly.
+                "[antiquoted expression]".to_string()
+            }
+        }
+    }
+
+    /// Replace `{name}` patterns in a string with values from the environment.
+    fn interpolate_str(&self, s: &str) -> String {
+        let mut result = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '{' {
+                let mut var_name = String::new();
+                for c in chars.by_ref() {
+                    if c == '}' {
+                        break;
+                    }
+                    var_name.push(c);
+                }
+                if let Some((val, _)) = self.env.get(&var_name) {
+                    match val {
+                        JsonValue::String(s) => result.push_str(s),
+                        other => result.push_str(&other.to_string()),
+                    }
+                } else {
+                    result.push('{');
+                    result.push_str(&var_name);
+                    result.push('}');
+                }
+            } else {
+                result.push(ch);
+            }
+        }
+        result
+    }
 }
 
-/// Map a Copilot SDK tool name to a HADL authorization triplet.
-fn map_tool_to_triplet(
-    tool_name: &str,
-    file_path: &str,
-    node_id: usize,
-) -> (PolicyAction, PolicyResource) {
-    match tool_name.to_lowercase().as_str() {
-        // File read operations
-        "read" | "glob" | "grep" | "cat" | "head" | "tail" => (
-            PolicyAction::ReadFile {
-                command: tool_name.to_string(),
-            },
-            PolicyResource::File {
-                path_pattern: file_path.to_string(),
-                access_type: FileAccessType::Read,
-            },
-        ),
-        // File write operations
-        "write" | "edit" | "notebookedit" => (
-            PolicyAction::WriteFile {
-                command: tool_name.to_string(),
-            },
-            PolicyResource::File {
-                path_pattern: file_path.to_string(),
-                access_type: FileAccessType::Write,
-            },
-        ),
-        // Shell/command execution
-        "bash" | "execute" | "shell" => (
-            PolicyAction::ExecutePlugin {
-                plugin_type: "bash".to_string(),
-                command: file_path.to_string(),
-            },
-            PolicyResource::NodeOutput { node_id },
-        ),
-        // Default: general agent invocation
-        _ => (
-            PolicyAction::InvokeAgent {
-                description: format!("{}:{}", tool_name, file_path),
-            },
-            PolicyResource::NodeOutput { node_id },
-        ),
-    }
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn as_bool(val: &JsonValue) -> Result<bool, InterpreterError> {
+    val.as_bool().ok_or_else(|| InterpreterError::TypeMismatch(
+        format!("expected bool, got {val}")
+    ))
 }
+
+async fn cmp_op<I: InputProvider>(
+    interp: &mut Interpreter<I>,
+    l: &Expr,
+    r: &Expr,
+    op: fn(f64, f64) -> bool,
+) -> Result<JsonValue, InterpreterError> {
+    let lv = interp.eval(l).await?;
+    let rv = interp.eval(r).await?;
+    let ln = lv.as_f64().ok_or_else(|| InterpreterError::TypeMismatch("expected number".into()))?;
+    let rn = rv.as_f64().ok_or_else(|| InterpreterError::TypeMismatch("expected number".into()))?;
+    Ok(JsonValue::Bool(op(ln, rn)))
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Error)]
+pub enum InterpreterError {
+    #[error("no workflow found in program")]
+    NoWorkflow,
+
+    #[error("undefined variable: {0}")]
+    UndefinedVariable(String),
+
+    #[error("cannot assign to immutable variable: {0}")]
+    AssignToImmutable(String),
+
+    #[error("type mismatch: {0}")]
+    TypeMismatch(String),
+
+    #[error("field not found: {0}")]
+    FieldNotFound(String),
+
+    #[error("index out of bounds: {0}")]
+    IndexOutOfBounds(usize),
+
+    #[error("not yet implemented: {0}")]
+    NotImplemented(String),
+
+    #[error("policy violation: {0}")]
+    PolicyViolation(String),
+
+    #[error("copilot SDK error: {0}")]
+    CopilotError(String),
+
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[allow(dead_code)]
-    struct MockInput {
-        responses: std::sync::Mutex<Vec<String>>,
-    }
+    struct MockInput(Vec<String>);
 
-    #[allow(dead_code)]
-    impl MockInput {
-        fn new(responses: Vec<&str>) -> Self {
-            Self {
-                responses: std::sync::Mutex::new(
-                    responses.into_iter().map(String::from).rev().collect(),
-                ),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
+    #[async_trait]
     impl InputProvider for MockInput {
-        async fn prompt(&self, _message: &str) -> Result<String, RuntimeError> {
-            self.responses
-                .lock()
-                .unwrap()
-                .pop()
-                .ok_or_else(|| RuntimeError::Input("No more responses".to_string()))
+        async fn prompt(&self, _msg: &str) -> Result<String, RuntimeError> {
+            Ok(self.0.first().cloned().unwrap_or_default())
         }
     }
 
-    #[test]
-    fn test_runtime_creation() {
-        let graph = HadlGraph::new();
-        let runtime = HadlRuntime::new(graph);
-        assert!(runtime.current_node().is_none());
+    fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockInput> {
+        InterpreterContext {
+            input_provider: Arc::new(MockInput(inputs)),
+            copilot_client: None,
+            policy_validator: None,
+            event_tx: None,
+        }
     }
 
-    #[test]
-    fn test_start_node_detection() {
-        let mut graph = HadlGraph::new();
-        let s1 = graph.add_user("Test prompt", vec![], SchemaType::string());
-        let s2 = graph.add_tool(
-            "Test tool",
-            vec![Arg::new("input", SchemaType::string())],
-            SchemaType::object(std::collections::HashMap::new()),
-        );
-        graph.connect(s1, s2, Edge::ok("input"));
-
-        let runtime = HadlRuntime::new(graph);
-        assert_eq!(runtime.graph().start_node(), Some(s1));
+    fn parse_program(src: &str) -> Program {
+        syn::parse_str(src).expect("parse failed")
     }
 
-    #[test]
-    fn collect_field_names_flat_object() {
-        let value = serde_json::json!({
-            "username": "admin",
-            "email": "a@b.com",
-            "password": "secret123"
-        });
-        let fields = collect_field_names(&value, "");
-        let leaf_names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-        assert!(leaf_names.contains(&"username"));
-        assert!(leaf_names.contains(&"email"));
-        assert!(leaf_names.contains(&"password"));
-        assert_eq!(fields.len(), 3);
+    #[tokio::test]
+    async fn eval_string_lit() {
+        let prog = parse_program(r#"workflow f() -> String { "hello" }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("hello".into()));
     }
 
-    #[test]
-    fn collect_field_names_nested_object() {
-        let value = serde_json::json!({
-            "user": {
-                "name": "admin",
-                "credentials": {
-                    "password": "secret123",
-                    "token": "abc"
+    #[tokio::test]
+    async fn eval_size_lit() {
+        let prog = parse_program(r#"workflow f() -> Size { 42 }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::Number(42.into()));
+    }
+
+    #[tokio::test]
+    async fn eval_bool_lit() {
+        let prog = parse_program(r#"workflow f() -> Bool { true }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn eval_let_and_var() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                let x = "hello"
+                x
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("hello".into()));
+    }
+
+    #[tokio::test]
+    async fn eval_mutable_assign() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                var x = "hello"
+                x = "world"
+                x
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("world".into()));
+    }
+
+    #[tokio::test]
+    async fn eval_if_else() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                if (true) { "yes" } else { "no" }
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("yes".into()));
+    }
+
+    #[tokio::test]
+    async fn eval_while() {
+        let prog = parse_program(r#"
+            workflow f() -> Size {
+                var i = 0
+                while (i < 3) {
+                    i = 3
                 }
-            },
-            "role": "admin"
-        });
-        let fields = collect_field_names(&value, "");
-        let leaf_names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-
-        // Should find all fields including deeply nested ones
-        assert!(leaf_names.contains(&"user"));
-        assert!(leaf_names.contains(&"name"));
-        assert!(leaf_names.contains(&"credentials"));
-        assert!(leaf_names.contains(&"password"));
-        assert!(leaf_names.contains(&"token"));
-        assert!(leaf_names.contains(&"role"));
-
-        // Check full paths
-        let paths: Vec<&str> = fields.iter().map(|(_, path)| path.as_str()).collect();
-        assert!(paths.contains(&"user.credentials.password"));
-        assert!(paths.contains(&"user.credentials.token"));
+                i
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::Number(3.into()));
     }
 
-    #[test]
-    fn collect_field_names_with_arrays() {
-        let value = serde_json::json!({
-            "users": [
-                { "name": "alice", "api_key": "key1" },
-                { "name": "bob", "api_key": "key2" }
-            ]
-        });
-        let fields = collect_field_names(&value, "");
-        let leaf_names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-
-        // Should find fields inside array elements
-        assert!(leaf_names.contains(&"users"));
-        assert!(leaf_names.contains(&"name"));
-        assert!(leaf_names.contains(&"api_key"));
+    #[tokio::test]
+    async fn eval_for() {
+        let prog = parse_program(r#"
+            workflow f() -> [Size] {
+                let items = [1, 2, 3]
+                for x in items { x }
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::Array(vec![
+            JsonValue::Number(1.into()),
+            JsonValue::Number(2.into()),
+            JsonValue::Number(3.into()),
+        ]));
     }
 
-    #[test]
-    fn collect_field_names_empty_object() {
-        let value = serde_json::json!({});
-        let fields = collect_field_names(&value, "");
-        assert!(fields.is_empty());
+    #[tokio::test]
+    async fn eval_record() {
+        let prog = parse_program(r#"
+            workflow f() -> { name: String, age: Size } {
+                { name = "Alice", age = 30 }
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result["name"], JsonValue::String("Alice".into()));
+        assert_eq!(result["age"], JsonValue::Number(30.into()));
     }
 
-    #[test]
-    fn collect_field_names_scalar() {
-        let value = serde_json::json!("just a string");
-        let fields = collect_field_names(&value, "");
-        assert!(fields.is_empty());
+    #[tokio::test]
+    async fn eval_field_access() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                let r = { name = "Alice", age = 30 }
+                r.name
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("Alice".into()));
+    }
+
+    #[tokio::test]
+    async fn eval_index() {
+        let prog = parse_program(r#"
+            workflow f() -> Size {
+                let arr = [10, 20, 30]
+                arr[1]
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::Number(20.into()));
+    }
+
+    #[tokio::test]
+    async fn eval_comparisons() {
+        let prog = parse_program(r#"
+            workflow f() -> Bool { 1 == 1 }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        assert_eq!(interp.run(&prog).await.unwrap(), JsonValue::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn eval_user_prompt() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                user "What is your name?"
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec!["Alice".into()]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("Alice".into()));
+    }
+
+    #[tokio::test]
+    async fn eval_interpolation() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                let name = "world"
+                user "Hello {name}!"
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec!["ok".into()]));
+        // Just check it doesn't crash — the prompt should be "Hello world!"
+        let _ = interp.run(&prog).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn eval_record_update() {
+        let prog = parse_program(r#"
+            workflow f() -> { name: String, age: Size } {
+                let r = { name = "Alice", age = 30 }
+                { r | name = "Bob" }
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result["name"], JsonValue::String("Bob".into()));
+        assert_eq!(result["age"], JsonValue::Number(30.into()));
+    }
+
+    #[tokio::test]
+    async fn eval_seq() {
+        let prog = parse_program(r#"
+            workflow f() -> Size {
+                "ignored"
+                42
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::Number(42.into()));
+    }
+
+    // --- Tool / Agent fallback (no copilot client) ---
+
+    #[tokio::test]
+    async fn tool_fallback_without_client() {
+        let prog = parse_program(r#"workflow f() -> String { tool "do something" }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("[tool result for: do something]".into()));
+    }
+
+    #[tokio::test]
+    async fn agent_fallback_without_client() {
+        let prog = parse_program(r#"workflow f() -> String { agent "plan a trip" }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("[agent result for: plan a trip]".into()));
+    }
+
+    #[tokio::test]
+    async fn tool_with_interpolation() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                let name = "rust"
+                tool "search for {name}"
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("[tool result for: search for rust]".into()));
+    }
+
+    // --- Event emission ---
+
+    #[tokio::test]
+    async fn events_emitted_during_run() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = InterpreterContext {
+            input_provider: Arc::new(MockInput(vec!["alice".into()])),
+            copilot_client: None,
+            policy_validator: None,
+            event_tx: Some(tx),
+        };
+        let prog = parse_program(r#"
+            workflow greet() -> String {
+                let name = user "your name?"
+                tool "greet {name}"
+            }
+        "#);
+        let mut interp = Interpreter::new(ctx);
+        let _ = interp.run(&prog).await.unwrap();
+
+        let mut events = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            events.push(e);
+        }
+
+        // Should have: Started, WorkflowEntered, UserPrompt, UserInput, ToolExecuting, ToolComplete, Completed
+        assert!(events.iter().any(|e| matches!(e, RuntimeEvent::Started)));
+        assert!(events.iter().any(|e| matches!(e, RuntimeEvent::WorkflowEntered(_))));
+        assert!(events.iter().any(|e| matches!(e, RuntimeEvent::UserPrompt(_))));
+        assert!(events.iter().any(|e| matches!(e, RuntimeEvent::ToolExecuting(d) if d.contains("alice"))));
+        assert!(events.iter().any(|e| matches!(e, RuntimeEvent::Completed(_))));
+    }
+
+    // --- Policy enforcement ---
+
+    #[tokio::test]
+    async fn no_policy_allows_tool() {
+        // With no policy validator, tools should execute normally
+        let prog = parse_program(r#"workflow f() -> String { tool "allowed" }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn policy_deny_produces_error() {
+        use policy::{PolicySpec, Policy, Effect, PrincipalPattern, ActionPattern, ResourcePattern};
+        // Create a policy that forbids all ExecutePlugin actions
+        let spec = PolicySpec {
+            version: "1.0".into(),
+            policies: vec![
+                Policy {
+                    id: "deny-all-tools".into(),
+                    description: "deny everything".into(),
+                    effect: Effect::Forbid,
+                    principal: PrincipalPattern::Any,
+                    action: ActionPattern::Any,
+                    resource: ResourcePattern::Any,
+                    conditions: vec![],
+                },
+            ],
+            enforcement: Default::default(),
+        };
+        let validator = Arc::new(CedarValidator::new(spec).unwrap());
+
+        let ctx = InterpreterContext {
+            input_provider: Arc::new(MockInput(vec![])),
+            copilot_client: None,
+            policy_validator: Some(validator),
+            event_tx: None,
+        };
+        let prog = parse_program(r#"workflow f() -> String { tool "forbidden" }"#);
+        let mut interp = Interpreter::new(ctx);
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::PolicyViolation(_)));
+    }
+
+    // --- Await passthrough ---
+
+    #[tokio::test]
+    async fn await_passes_through() {
+        let prog = parse_program(r#"workflow f() -> String { await "hello" }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::String("hello".into()));
+    }
+
+    // --- Error variants ---
+
+    #[tokio::test]
+    async fn undefined_variable_error() {
+        let prog = parse_program(r#"workflow f() -> String { x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(matches!(result, Err(InterpreterError::UndefinedVariable(_))));
+    }
+
+    #[tokio::test]
+    async fn assign_to_immutable_error() {
+        let prog = parse_program(r#"
+            workflow f() -> String {
+                let x = "a"
+                x = "b"
+                x
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(matches!(result, Err(InterpreterError::AssignToImmutable(_))));
+    }
+
+    #[tokio::test]
+    async fn no_workflow_error() {
+        let prog = parse_program(r#"type Foo = { x: String }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(matches!(result, Err(InterpreterError::NoWorkflow)));
     }
 }

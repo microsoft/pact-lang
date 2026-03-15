@@ -4,15 +4,14 @@
 //! at runtime — using the demo-policies.json file.
 
 use policy::{
-    Action, AuthTriplet, CedarValidator, DataLineage, Effect, FileAccessType,
-    Policy, PolicySpec, Principal, PrincipalPattern, ActionPattern, Provenance, Resource, ResourcePattern,
+    Action, AuthTriplet, CedarValidator, DataLineage,
+    PolicySpec, Principal, Provenance, Resource,
 };
 
 /// Load the demo policies used across all tests.
 fn load_demo_policies() -> PolicySpec {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir.parent().unwrap();
-    let policy_path = workspace_root.join("examples/demo-policies.json");
+    let policy_path = manifest_dir.join("tests/demo-policies.json");
     PolicySpec::from_file(&policy_path)
         .unwrap_or_else(|e| panic!("Failed to load demo policies from {:?}: {}", policy_path, e))
 }
@@ -23,7 +22,7 @@ fn create_validator() -> CedarValidator {
     CedarValidator::new(spec).expect("Failed to compile Cedar policies")
 }
 
-// ─── Provenance propagation through graph ──────────────────────────────
+// ─── Provenance propagation ────────────────────────────────────────────
 
 mod provenance_propagation {
     use super::*;

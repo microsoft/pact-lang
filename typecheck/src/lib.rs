@@ -1,0 +1,567 @@
+//! Bidirectional type checker for HADL.
+//!
+//! Two modes:
+//! - **Synthesis** (`infer`): given `Γ` and `e`, produce type `T`
+//! - **Checking** (`check`): given `Γ`, `e`, and expected `T`, validate
+//!
+//! Records use set-of-fields semantics — field order is irrelevant.
+
+use std::collections::HashMap;
+
+use proc_macro2::Span;
+use thiserror::Error;
+
+use syntax::*;
+
+// ---------------------------------------------------------------------------
+// Type environment
+// ---------------------------------------------------------------------------
+
+/// Typing context: variable bindings + type declarations.
+#[derive(Debug, Clone)]
+pub struct TypeEnv {
+    /// Variable bindings: name → (type, mutable?)
+    vars: HashMap<String, (Type, bool)>,
+    /// Type declarations: name → type
+    types: HashMap<String, Type>,
+}
+
+impl TypeEnv {
+    pub fn new() -> Self {
+        TypeEnv {
+            vars: HashMap::new(),
+            types: HashMap::new(),
+        }
+    }
+
+    pub fn bind(&mut self, name: &str, ty: Type, mutable: bool) {
+        self.vars.insert(name.to_string(), (ty, mutable));
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<&(Type, bool)> {
+        self.vars.get(name)
+    }
+
+    pub fn declare_type(&mut self, name: &str, ty: Type) {
+        self.types.insert(name.to_string(), ty);
+    }
+
+    pub fn resolve_named(&self, name: &str) -> Option<&Type> {
+        self.types.get(name)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type errors
+// ---------------------------------------------------------------------------
+
+/// A span-tagged type error with structured context.
+#[derive(Debug, Error)]
+pub enum TypeError {
+    #[error("undefined variable `{name}`")]
+    UndefinedVariable {
+        name: String,
+        span: Span,
+    },
+
+    #[error("undefined type `{name}`")]
+    UndefinedType {
+        name: String,
+        span: Span,
+    },
+
+    #[error("type mismatch: expected `{expected}`, found `{found}`")]
+    TypeMismatch {
+        expected: String,
+        found: String,
+        span: Span,
+        #[source]
+        context: Option<Box<TypeError>>,
+    },
+
+    #[error("cannot assign to immutable variable `{name}`")]
+    AssignToImmutable {
+        name: String,
+        span: Span,
+    },
+
+    #[error("field `{field}` not found in record type `{record_ty}`")]
+    FieldNotFound {
+        field: String,
+        record_ty: String,
+        span: Span,
+    },
+
+    #[error("expected record type, found `{found}`")]
+    NotARecord {
+        found: String,
+        span: Span,
+    },
+
+    #[error("expected array type, found `{found}`")]
+    NotAnArray {
+        found: String,
+        span: Span,
+    },
+
+    #[error("condition must be Bool, found `{found}`")]
+    NonBoolCondition {
+        found: String,
+        span: Span,
+    },
+
+    #[error("if branches have incompatible types: then `{then_ty}`, else `{else_ty}`")]
+    BranchMismatch {
+        then_ty: String,
+        else_ty: String,
+        span: Span,
+    },
+
+    #[error("empty array — cannot infer element type")]
+    EmptyArrayNoContext {
+        span: Span,
+    },
+
+    #[error("array elements have incompatible types")]
+    HeterogeneousArray {
+        span: Span,
+    },
+
+    #[error("workflow body type `{body_ty}` is not a subtype of declared return type `{ret_ty}`")]
+    WorkflowReturnMismatch {
+        body_ty: String,
+        ret_ty: String,
+        span: Span,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Subtyping
+// ---------------------------------------------------------------------------
+
+/// Deeply resolve a type — expand Named references and recurse into compound types.
+pub fn resolve(env: &TypeEnv, ty: &Type) -> Result<Type, TypeError> {
+    match ty {
+        Type::Named(ident) => {
+            let resolved = env.resolve_named(&ident.name)
+                .ok_or_else(|| TypeError::UndefinedType {
+                    name: ident.name.clone(),
+                    span: ident.span,
+                })?;
+            // Recurse in case the resolved type itself contains Named references.
+            resolve(env, resolved)
+        }
+        Type::Array(inner) => Ok(Type::Array(Box::new(resolve(env, inner)?))),
+        Type::Arrow(a, r) => Ok(Type::Arrow(
+            Box::new(resolve(env, a)?),
+            Box::new(resolve(env, r)?),
+        )),
+        Type::Record(fields) => {
+            let mut resolved = Vec::new();
+            for f in fields {
+                resolved.push(Field {
+                    name: f.name.clone(),
+                    ty: resolve(env, &f.ty)?,
+                });
+            }
+            Ok(Type::Record(resolved))
+        }
+        _ => Ok(ty.clone()),
+    }
+}
+
+/// Check if `sub` is a subtype of `sup` (sub ≤ sup).
+/// Records use set-of-fields semantics — field order is irrelevant.
+pub fn subtype(env: &TypeEnv, sub: &Type, sup: &Type) -> Result<bool, TypeError> {
+    let sub = resolve(env, sub)?;
+    let sup = resolve(env, sup)?;
+    Ok(subtype_resolved(&sub, &sup))
+}
+
+fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
+    match (sub, sup) {
+        // Reflexivity for base types
+        (Type::Unit, Type::Unit) => true,
+        (Type::String, Type::String) => true,
+        (Type::Size, Type::Size) => true,
+        (Type::Bool, Type::Bool) => true,
+        (Type::Schema, Type::Schema) => true,
+
+        // Array covariance
+        (Type::Array(s), Type::Array(t)) => subtype_resolved(s, t),
+
+        // Arrow: contravariant in argument, covariant in return
+        (Type::Arrow(a1, r1), Type::Arrow(a2, r2)) => {
+            subtype_resolved(a2, a1) && subtype_resolved(r1, r2)
+        }
+
+        // Record: width + depth subtyping (set-of-fields)
+        // sub has >= fields than sup, and for each field in sup,
+        // the corresponding field in sub must be a subtype.
+        (Type::Record(sub_fields), Type::Record(sup_fields)) => {
+            sup_fields.iter().all(|sup_f| {
+                sub_fields.iter().any(|sub_f| {
+                    sub_f.name.name == sup_f.name.name
+                        && subtype_resolved(&sub_f.ty, &sup_f.ty)
+                })
+            })
+        }
+
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional type checking
+// ---------------------------------------------------------------------------
+
+/// Synthesize (infer) the type of an expression: `Γ ⊢ e ⇒ T`.
+pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
+    match expr {
+        // --- Literals ---
+        Expr::StringLit(_) => Ok(Type::String),
+        Expr::SizeLit { .. } => Ok(Type::Size),
+        Expr::BoolLit { .. } => Ok(Type::Bool),
+
+        // --- Variable lookup ---
+        Expr::Var(ident) => {
+            env.lookup(&ident.name)
+                .map(|(ty, _)| ty.clone())
+                .ok_or_else(|| TypeError::UndefinedVariable {
+                    name: ident.name.clone(),
+                    span: ident.span,
+                })
+        }
+
+        // --- Sequencing: type of last expression ---
+        Expr::Seq(exprs) => {
+            let mut ty = Type::Unit;
+            for e in exprs {
+                ty = infer(env, e)?;
+            }
+            Ok(ty)
+        }
+
+        // --- Let / Var binding ---
+        Expr::Let { name, ty, value, mutable } => {
+            let val_ty = if let Some(ann) = ty {
+                let ann = resolve(env, ann)?;
+                // Checking mode: check value against annotation.
+                // Tool prompts are oracles — they can return any declared type.
+                if !is_oracle(value) {
+                    check(env, value, &ann)?;
+                }
+                ann
+            } else {
+                infer(env, value)?
+            };
+            env.bind(&name.name, val_ty, *mutable);
+            Ok(Type::Unit)
+        }
+
+        // --- Assignment ---
+        Expr::Assign { target, value } => {
+            let (var_ty, mutable) = env.lookup(&target.name)
+                .ok_or_else(|| TypeError::UndefinedVariable {
+                    name: target.name.clone(),
+                    span: target.span,
+                })?
+                .clone();
+            if !mutable {
+                return Err(TypeError::AssignToImmutable {
+                    name: target.name.clone(),
+                    span: target.span,
+                });
+            }
+            check(env, value, &var_ty)?;
+            Ok(Type::Unit)
+        }
+
+        // --- Prompts default to String ---
+        Expr::User(_) | Expr::Tool { .. } | Expr::Agent { .. } => Ok(Type::String),
+
+        // --- Await ---
+        Expr::Await(inner) => {
+            // With async removed, await simply evaluates to the inner type.
+            infer(env, inner)
+        }
+
+        // --- If ---
+        Expr::If { cond, then_body, else_body } => {
+            // Bidirectional: check condition against Bool (enables `if (tool "...") { }`)
+            check(env, cond, &Type::Bool)?;
+            match else_body {
+                Some(else_expr) => {
+                    let then_ty = infer(env, then_body)?;
+                    check(env, else_expr, &then_ty)?;
+                    Ok(then_ty)
+                }
+                None => {
+                    // No else branch — still type-check then body, return Unit.
+                    let _then_ty = infer(env, then_body)?;
+                    Ok(Type::Unit)
+                }
+            }
+        }
+
+        // --- While ---
+        Expr::While { cond, body } => {
+            // Bidirectional: check condition against Bool
+            check(env, cond, &Type::Bool)?;
+            let _body_ty = infer(env, body)?;
+            Ok(Type::Unit)
+        }
+
+        // --- For ---
+        Expr::For { item, collection, body } => {
+            let col_ty = infer(env, collection)?;
+            let col_ty = resolve(env, &col_ty)?;
+            match col_ty {
+                Type::Array(elem_ty) => {
+                    env.bind(&item.name, *elem_ty, false);
+                    let body_ty = infer(env, body)?;
+                    Ok(Type::Array(Box::new(body_ty)))
+                }
+                other => Err(TypeError::NotAnArray {
+                    found: other.to_string(),
+                    span: span_of(collection),
+                }),
+            }
+        }
+
+        // --- Array literal ---
+        Expr::Array(elems) => {
+            if elems.is_empty() {
+                return Err(TypeError::EmptyArrayNoContext {
+                    span: Span::call_site(),
+                });
+            }
+            let first_ty = infer(env, &elems[0])?;
+            for elem in &elems[1..] {
+                check(env, elem, &first_ty)?;
+            }
+            Ok(Type::Array(Box::new(first_ty)))
+        }
+
+        // --- Record literal ---
+        Expr::Record(field_inits) => {
+            let mut fields = Vec::new();
+            for fi in field_inits {
+                let ty = infer(env, &fi.value)?;
+                fields.push(Field {
+                    name: fi.name.clone(),
+                    ty,
+                });
+            }
+            Ok(Type::Record(fields))
+        }
+
+        // --- Record update ---
+        Expr::RecordUpdate { base, updates } => {
+            let base_ty = infer(env, base)?;
+            let base_ty = resolve(env, &base_ty)?;
+            match base_ty {
+                Type::Record(mut fields) => {
+                    for upd in updates {
+                        // If the field exists in the base, check the update value
+                        // against the existing field type (enables tool oracle).
+                        let existing_ty = fields.iter()
+                            .find(|f| f.name.name == upd.name.name)
+                            .map(|f| f.ty.clone());
+                        let upd_ty = if let Some(ref expected) = existing_ty {
+                            check(env, &upd.value, expected)?;
+                            expected.clone()
+                        } else {
+                            infer(env, &upd.value)?
+                        };
+                        if let Some(f) = fields.iter_mut().find(|f| f.name.name == upd.name.name) {
+                            f.ty = upd_ty;
+                        } else {
+                            fields.push(Field {
+                                name: upd.name.clone(),
+                                ty: upd_ty,
+                            });
+                        }
+                    }
+                    Ok(Type::Record(fields))
+                }
+                other => Err(TypeError::NotARecord {
+                    found: other.to_string(),
+                    span: span_of(base),
+                }),
+            }
+        }
+
+        // --- Field access ---
+        Expr::FieldAccess { base, field } => {
+            let base_ty = infer(env, base)?;
+            let base_ty = resolve(env, &base_ty)?;
+            match base_ty {
+                Type::Record(fields) => {
+                    fields.iter()
+                        .find(|f| f.name.name == field.name)
+                        .map(|f| f.ty.clone())
+                        .ok_or_else(|| TypeError::FieldNotFound {
+                            field: field.name.clone(),
+                            record_ty: Type::Record(fields.clone()).to_string(),
+                            span: field.span,
+                        })
+                }
+                other => Err(TypeError::NotARecord {
+                    found: other.to_string(),
+                    span: span_of(base),
+                }),
+            }
+        }
+
+        // --- Index ---
+        Expr::Index { base, index } => {
+            let base_ty = infer(env, base)?;
+            let base_ty = resolve(env, &base_ty)?;
+            check(env, index, &Type::Size)?;
+            match base_ty {
+                Type::Array(elem_ty) => Ok(*elem_ty),
+                other => Err(TypeError::NotAnArray {
+                    found: other.to_string(),
+                    span: span_of(base),
+                }),
+            }
+        }
+
+        // --- Comparison operators: all return Bool ---
+        Expr::Eq(_, _) | Expr::NotEq(_, _)
+        | Expr::Lt(_, _) | Expr::Le(_, _)
+        | Expr::Gt(_, _) | Expr::Ge(_, _) => {
+            // Type-check both sides (they should be the same type).
+            let (lhs, rhs) = match expr {
+                Expr::Eq(l, r) | Expr::NotEq(l, r)
+                | Expr::Lt(l, r) | Expr::Le(l, r)
+                | Expr::Gt(l, r) | Expr::Ge(l, r) => (l, r),
+                _ => unreachable!(),
+            };
+            let lhs_ty = infer(env, lhs)?;
+            check(env, rhs, &lhs_ty)?;
+            Ok(Type::Bool)
+        }
+    }
+}
+
+/// Check an expression against an expected type: `Γ ⊢ e ⇐ T`.
+///
+/// Bidirectional: first try to synthesize, then check subtyping (subsumption).
+/// Special cases: tool oracle, empty arrays, and if/while propagation.
+pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), TypeError> {
+    let expected = resolve(env, expected)?;
+
+    // Oracle rule: tool prompts can produce any type when checked.
+    if is_oracle(expr) {
+        return Ok(());
+    }
+
+    // Empty array can be checked against any array type.
+    if let Expr::Array(elems) = expr {
+        if elems.is_empty() {
+            if matches!(expected, Type::Array(_)) {
+                return Ok(());
+            }
+        }
+    }
+
+    let inferred = infer(env, expr)?;
+    let inferred = resolve(env, &inferred)?;
+
+    if subtype_resolved(&inferred, &expected) {
+        Ok(())
+    } else {
+        Err(TypeError::TypeMismatch {
+            expected: expected.to_string(),
+            found: inferred.to_string(),
+            span: span_of(expr),
+            context: None,
+        })
+    }
+}
+
+/// Type-check an entire program.
+/// Two passes: (1) collect type and workflow declarations, (2) check each workflow body.
+pub fn check_program(program: &Program) -> Result<(), Vec<TypeError>> {
+    let mut env = TypeEnv::new();
+    let mut errors = Vec::new();
+
+    // Pass 1: collect all type and workflow declarations.
+    for decl in &program.declarations {
+        match decl {
+            Declaration::Type(td) => {
+                env.declare_type(&td.name.name, td.ty.clone());
+            }
+            Declaration::Workflow(wd) => {
+                // Build the workflow's type: curried arrow if params, else return type.
+                let wf_ty = workflow_type(&wd.params, &wd.ret_type);
+                env.bind(&wd.name.name, wf_ty, false);
+            }
+        }
+    }
+
+    // Pass 2: type-check each workflow body.
+    for decl in &program.declarations {
+        if let Declaration::Workflow(wd) = decl {
+            let mut body_env = env.clone();
+
+            // Resolve the return type (catch undefined types early).
+            let ret_ty = match resolve(&body_env, &wd.ret_type) {
+                Ok(t) => t,
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
+            };
+
+            // Bind parameters.
+            for param in &wd.params {
+                body_env.bind(&param.name.name, param.ty.clone(), false);
+            }
+
+            // Check: body type ≤ return type.
+            if let Err(e) = check(&mut body_env, &wd.body, &ret_ty) {
+                errors.push(e);
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Build the type for a workflow: curried arrow if params, else just the return type.
+fn workflow_type(params: &[Param], ret: &Type) -> Type {
+    params.iter().rev().fold(ret.clone(), |acc, p| {
+        Type::Arrow(Box::new(p.ty.clone()), Box::new(acc))
+    })
+}
+
+/// Is this expression a tool prompt (oracle — can return any checked type)?
+/// Only `tool` is an oracle. `user` and `agent` always return String.
+fn is_oracle(expr: &Expr) -> bool {
+    matches!(expr, Expr::Tool { .. })
+}
+
+/// Extract a representative span from an expression (best-effort).
+fn span_of(expr: &Expr) -> Span {
+    match expr {
+        Expr::StringLit(lit) => lit.span,
+        Expr::SizeLit { span, .. } => *span,
+        Expr::BoolLit { span, .. } => *span,
+        Expr::Var(id) => id.span,
+        Expr::Let { name, .. } => name.span,
+        Expr::Assign { target, .. } => target.span,
+        Expr::For { item, .. } => item.span,
+        _ => Span::call_site(),
+    }
+}

@@ -1,115 +1,48 @@
 # HADL Examples
 
-Example workflow graphs demonstrating HADL capabilities.
+Example workflows demonstrating HADL's embedded DSL.
 
 ## Running Examples
 
 ```bash
-# With TUI dashboard
-hadl tui examples/schema.json
+# Build all examples
+cargo build --examples -p runtime
 
-# Headless mode
-hadl run examples/schema.json
-
-# With plugins disabled
-hadl run examples/schema.json --no-plugins
+# Run a specific example (note: codegen not yet implemented, these parse-only for now)
+cargo run --example schema -p runtime
 ```
 
 ## Examples
 
 | File | Description |
 |------|-------------|
-| `schema.json` | Interactive JSON schema builder with user feedback loop |
-| `architect.json` | Meta-workflow that generates HADL graphs from descriptions |
-| `parallel.json` | Fan-out/fan-in pattern with parallel plugin execution |
-| `plugin-demo.json` | JavaScript plugin with object transformation |
+| `hello.rs` | Greeting agent — simplest possible workflow |
+| `schema.rs` | Interactive JSON schema builder with `var`/`while` feedback loop |
+| `architect.rs` | Meta-workflow that generates and iterates on HADL workflows |
+| `parallel.rs` | Async/await parallel computation |
+| `plugin_demo.rs` | Text transformation with mutable loop control |
+| `policy_demo.rs` | File analysis with type definitions |
+| `antiquote.rs` | Rust antiquotation (`#expr`) in prompts |
+| `code_review.rs` | Code review agent — reviews diff file-by-file with `for`/records |
+| `research.rs` | Research agent — parallel search + iterative synthesis |
+| `planner.rs` | Task planner — subtask breakdown with approval and record updates |
+| `ralph.rs` | Agentic coding loop — plan requirements then pop/implement/push |
 
-## Graph JSON Format
+## DSL Syntax
 
-```json
-{
-  "starting_state": 0,
-  "states": [...],
-  "edges": [...]
+Programs are written using the `hadl!` macro with `workflow` declarations:
+
+```rust
+use parser::hadl;
+
+fn main() {
+    hadl! {
+        workflow hello() -> String {
+            let name = user "What is your name?"
+            tool "Generate a greeting for {name}"
+        }
+    }
 }
 ```
 
-### State Types
-
-**User** - Prompts for input:
-```json
-{
-  "id": 0,
-  "type": "user",
-  "prompt": "Enter your name:",
-  "inputs": [
-    { "name": "context", "schema": { "type": "object" } }
-  ],
-  "output": { "type": "string" }
-}
-```
-
-**Tool** - Invokes Copilot SDK:
-```json
-{
-  "id": 1,
-  "type": "tool",
-  "description": "Generate a greeting message",
-  "inputs": [
-    { "name": "name", "schema": { "type": "string" } }
-  ],
-  "output": { "type": "string" }
-}
-```
-
-**Plugin** - Executes JavaScript or Bash:
-```json
-{
-  "id": 2,
-  "type": "plugin",
-  "plugin_type": "javascript",
-  "command": "name.toUpperCase()",
-  "inputs": [
-    { "name": "name", "schema": { "type": "string" } }
-  ],
-  "output": { "type": "string" }
-}
-```
-
-### Fields
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `id` | Yes | Unique integer identifier |
-| `type` | Yes | `user`, `tool`, or `plugin` |
-| `prompt` | User only | Message shown to user |
-| `description` | Tool only | Task description for Copilot |
-| `plugin_type` | Plugin only | `javascript` or `bash` |
-| `command` | Plugin only | Code to execute |
-| `inputs` | No | Array of `{name, schema}` for expected inputs (omit for entry nodes) |
-| `output` | Yes | Schema to validate node output |
-
-### Edges
-
-```json
-{
-  "from": 0,
-  "to": 1,
-  "edge": "ok",
-  "binding": "user_input"
-}
-```
-
-| Field | Description |
-|-------|-------------|
-| `from` | Source node ID |
-| `to` | Target node ID |
-| `edge` | `ok` for success path, `err` for error/rejection path |
-| `binding` | Name to bind source output to in target's `inputs` |
-
-### Data Flow
-
-1. Entry nodes (no incoming edges) have empty or omitted `inputs`
-2. Edge `binding` maps source output → target input by name
-3. Target node receives inputs as `{binding_name: value}` map
-4. Fan-in: multiple edges can feed different bindings to same node
+See the main README for the full language reference.

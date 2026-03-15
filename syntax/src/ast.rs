@@ -1,0 +1,216 @@
+use proc_macro2::Span;
+use std::fmt;
+
+// ---------------------------------------------------------------------------
+// Top-level
+// ---------------------------------------------------------------------------
+
+/// A complete HADL program: a sequence of declarations.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub declarations: Vec<Declaration>,
+}
+
+/// A top-level declaration.
+#[derive(Debug, Clone)]
+pub enum Declaration {
+    Workflow(WorkflowDecl),
+    Type(TypeDecl),
+}
+
+/// `workflow name(params) -> type { expr }`
+#[derive(Debug, Clone)]
+pub struct WorkflowDecl {
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret_type: Type,
+    pub body: Expr,
+}
+
+/// `type name = type`
+#[derive(Debug, Clone)]
+pub struct TypeDecl {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+/// A named parameter: `name: type`
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+// ---------------------------------------------------------------------------
+// Identifiers and literals (thin wrappers so syntax/ stays proc-macro-free)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct LitStr {
+    pub value: String,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub enum Type {
+    /// `()` — the unit type for void expressions
+    Unit,
+    /// `String`
+    String,
+    /// `Size` (non-negative integer)
+    Size,
+    /// `Bool`
+    Bool,
+    /// `Schema` (JSON Schema value)
+    Schema,
+    /// `[T]`
+    Array(Box<Type>),
+    /// `(T -> T)`
+    Arrow(Box<Type>, Box<Type>),
+    /// `{ name: T, ... }`
+    Record(Vec<Field>),
+    /// A reference to a user-defined type name.
+    Named(Ident),
+}
+
+/// A field in a record type: `name: type`
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    // --- Literals ---
+    /// `"hello"`
+    StringLit(LitStr),
+    /// `42`
+    SizeLit { value: u64, span: Span },
+    /// `true` / `false`
+    BoolLit { value: bool, span: Span },
+
+    // --- Bindings & control flow ---
+    /// `let name (: type)? = expr` or `var name (: type)? = expr`
+    Let { name: Ident, ty: Option<Type>, value: Box<Expr>, mutable: bool },
+    /// `name = expr` — reassign a mutable variable
+    Assign { target: Ident, value: Box<Expr> },
+    /// `for item in collection { body }`
+    For { item: Ident, collection: Box<Expr>, body: Box<Expr> },
+    /// `while (cond) { body }`
+    While { cond: Box<Expr>, body: Box<Expr> },
+    /// `if (cond) { then } else { else }` — else branch is optional
+    If { cond: Box<Expr>, then_body: Box<Expr>, else_body: Option<Box<Expr>> },
+
+    // --- Concurrency ---
+    /// `await expr`
+    Await(Box<Expr>),
+
+    // --- Prompts ---
+    /// `user "prompt"` or `user #expr`
+    User(Prompt),
+    /// `tool "description" [as "name"]`
+    Tool { prompt: Prompt, principal: Option<LitStr> },
+    /// `agent "instruction" [as "name"]`
+    Agent { prompt: Prompt, principal: Option<LitStr> },
+
+    // --- Data constructors ---
+    /// `[a, b, c]`
+    Array(Vec<Expr>),
+    /// `{ name = "John", age = 42 }`
+    Record(Vec<FieldInit>),
+    /// `{ base | name = "Matt" }`
+    RecordUpdate { base: Box<Expr>, updates: Vec<FieldInit> },
+
+    // --- Operators ---
+    /// `expr == expr`
+    Eq(Box<Expr>, Box<Expr>),
+    /// `expr != expr`
+    NotEq(Box<Expr>, Box<Expr>),
+    /// `expr < expr`
+    Lt(Box<Expr>, Box<Expr>),
+    /// `expr <= expr`
+    Le(Box<Expr>, Box<Expr>),
+    /// `expr > expr`
+    Gt(Box<Expr>, Box<Expr>),
+    /// `expr >= expr`
+    Ge(Box<Expr>, Box<Expr>),
+    /// `expr[index]`
+    Index { base: Box<Expr>, index: Box<Expr> },
+    /// `expr.field`
+    FieldAccess { base: Box<Expr>, field: Ident },
+
+    // --- Names & sequencing ---
+    /// Variable reference
+    Var(Ident),
+    /// `expr ; expr ; ...` — last is the return value
+    Seq(Vec<Expr>),
+}
+
+/// A field initializer in a record expression: `name = expr`
+#[derive(Debug, Clone)]
+pub struct FieldInit {
+    pub name: Ident,
+    pub value: Expr,
+}
+
+/// The argument to a prompt: either a string literal or an antiquoted Rust expression.
+#[derive(Clone)]
+pub enum Prompt {
+    /// `"string literal"` with `{var}` interpolation
+    Lit(LitStr),
+    /// `#expr` or `#(complex_expr)` — an embedded Rust expression
+    Antiquote(syn::Expr),
+}
+
+impl std::fmt::Debug for Prompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Prompt::Lit(lit) => f.debug_tuple("Lit").field(lit).finish(),
+            Prompt::Antiquote(_) => f.debug_tuple("Antiquote").field(&"<syn::Expr>").finish(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Display impls
+// ---------------------------------------------------------------------------
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Unit => write!(f, "()"),
+            Type::String => write!(f, "String"),
+            Type::Size => write!(f, "Size"),
+            Type::Bool => write!(f, "Bool"),
+            Type::Schema => write!(f, "Schema"),
+            Type::Array(inner) => write!(f, "[{inner}]"),
+            Type::Arrow(a, r) => write!(f, "({a} -> {r})"),
+            Type::Record(fields) => {
+                write!(f, "{{ ")?;
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}: {}", field.name.name, field.ty)?;
+                }
+                write!(f, " }}")
+            }
+            Type::Named(ident) => write!(f, "{}", ident.name),
+        }
+    }
+}

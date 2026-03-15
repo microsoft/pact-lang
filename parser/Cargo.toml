@@ -1,0 +1,14 @@
+[package]
+name = "parser"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2", features = ["full", "parsing"] }
+quote = "1"
+proc-macro2 = "1"
+syntax = { path = "../syntax" }
+typecheck = { path = "../typecheck" }

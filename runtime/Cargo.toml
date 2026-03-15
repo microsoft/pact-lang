@@ -4,13 +4,69 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-graph = { path = "../graph" }
+syntax = { path = "../syntax" }
 types = { path = "../types" }
-plugin = { path = "../plugin" }
-petgraph = "0.8"
+parser = { path = "../parser" }
 copilot-sdk = { git = "https://github.com/copilot-community-sdk/copilot-sdk-rust" }
 policy = { path = "../policy" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 thiserror = "2"
 async-trait = "0.1"
+proc-macro2 = "1"
+
+[dev-dependencies]
+syn = { version = "2", features = ["full", "parsing"] }
+proc-macro2 = "1"
+
+[[example]]
+name = "schema"
+path = "../examples/schema.rs"
+
+[[example]]
+name = "parallel"
+path = "../examples/parallel.rs"
+
+[[example]]
+name = "loop_demo"
+path = "../examples/loop_demo.rs"
+
+[[example]]
+name = "architect"
+path = "../examples/architect.rs"
+
+[[example]]
+name = "policy_demo"
+path = "../examples/policy_demo.rs"
+
+[[example]]
+name = "antiquote"
+path = "../examples/antiquote.rs"
+
+[[example]]
+name = "hello"
+path = "../examples/hello.rs"
+
+[[example]]
+name = "code_review"
+path = "../examples/code_review.rs"
+
+[[example]]
+name = "research"
+path = "../examples/research.rs"
+
+[[example]]
+name = "planner"
+path = "../examples/planner.rs"
+
+[[example]]
+name = "ralph"
+path = "../examples/ralph.rs"
+
+[[example]]
+name = "permissions"
+path = "../examples/permissions.rs"
+
+[[example]]
+name = "live_demo"
+path = "../examples/live_demo.rs"

@@ -1,24 +1,19 @@
 //! Event types for HADL runtime and dashboard communication.
 
-use petgraph::graph::NodeIndex;
-
 use crate::value::Value;
 
 /// Trait for events that can be handled by the dashboard.
-pub trait Event: Send + Clone + std::fmt::Debug {
-    /// Returns the node this event relates to, if any.
-    fn node(&self) -> Option<NodeIndex> {
-        None
-    }
-}
+pub trait Event: Send + Clone + std::fmt::Debug {}
 
 /// Events emitted during runtime execution.
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
     /// Runtime started execution.
     Started,
-    /// Moved to a new node.
-    NodeEntered(NodeIndex),
+    /// Entered a workflow.
+    WorkflowEntered(String),
+    /// Evaluating an expression (short description).
+    ExprEvaluating(String),
     /// Waiting for user input with the given prompt.
     UserPrompt(String),
     /// User provided input.
@@ -27,14 +22,6 @@ pub enum RuntimeEvent {
     ToolExecuting(String),
     /// Tool execution completed.
     ToolComplete(Value),
-    /// Plugin is being executed (plugin_type, command).
-    PluginExecuting(String, String),
-    /// Plugin stdout output (plugin_type, content).
-    PluginStdout(String, String),
-    /// Plugin stderr output (plugin_type, content).
-    PluginStderr(String, String),
-    /// Plugin execution completed.
-    PluginComplete(Value),
     /// Reasoning/thinking text from Copilot (streaming delta).
     ReasoningDelta(String),
     /// Complete reasoning block.
@@ -47,11 +34,4 @@ pub enum RuntimeEvent {
     Error(String),
 }
 
-impl Event for RuntimeEvent {
-    fn node(&self) -> Option<NodeIndex> {
-        match self {
-            RuntimeEvent::NodeEntered(n) => Some(*n),
-            _ => None,
-        }
-    }
-}
+impl Event for RuntimeEvent {}

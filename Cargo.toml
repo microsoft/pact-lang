@@ -1,7 +1,10 @@
 [workspace]
-members = ["graph", "types", "dashboard", "runtime", "cli", "plugin", "plugin-js", "plugin-bash", "policy"]
+members = ["types", "dashboard", "runtime", "cli", "policy", "syntax", "parser", "typecheck"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+
+[patch."https://github.com/copilot-community-sdk/copilot-sdk-rust"]
+copilot-sdk = { path = "vendor/copilot-sdk-rust" }
