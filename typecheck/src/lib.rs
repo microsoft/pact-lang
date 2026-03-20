@@ -8,8 +8,6 @@
 
 use std::collections::HashMap;
 
-use proc_macro2::Span;
-use syn::spanned::Spanned;
 use thiserror::Error;
 
 use syntax::*;
@@ -290,15 +288,13 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
         Expr::Tool { prompt, .. } => Err(TypeError::ToolRequiresAnnotation {
             span: match prompt {
                 syntax::Prompt::Lit(lit) => lit.span,
-                syntax::Prompt::Antiquote(expr) => span_of_syn(expr),
             },
         }),
 
-        // --- Await ---
-        Expr::Await(inner) => {
-            // With async removed, await simply evaluates to the inner type.
-            infer(env, inner)
-        }
+        // --- Js interop: oracle — requires type annotation, just like tool ---
+        Expr::Js(js) => Err(TypeError::ToolRequiresAnnotation {
+            span: js.span,
+        }),
 
         // --- If ---
         Expr::If { cond, then_body, else_body } => {
@@ -347,7 +343,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
         Expr::Array(elems) => {
             if elems.is_empty() {
                 return Err(TypeError::EmptyArrayNoContext {
-                    span: Span::call_site(),
+                    span: Span::dummy(),
                 });
             }
             let first_ty = infer(env, &elems[0])?;
@@ -617,7 +613,7 @@ fn workflow_type(params: &[Param], ret: &Type) -> Type {
 /// Is this expression a tool prompt (oracle — can return any checked type)?
 /// Only `tool` is an oracle. `user` and `agent` always return String.
 fn is_oracle(expr: &Expr) -> bool {
-    matches!(expr, Expr::Tool { .. })
+    matches!(expr, Expr::Tool { .. } | Expr::Js(..))
 }
 
 /// Extract a representative span from an expression (best-effort).
@@ -630,11 +626,7 @@ fn span_of(expr: &Expr) -> Span {
         Expr::Let { name, .. } => name.span,
         Expr::Assign { target, .. } => target.span,
         Expr::For { item, .. } => item.span,
-        _ => Span::call_site(),
+        Expr::Js(js) => js.span,
+        _ => Span::dummy(),
     }
-}
-
-/// Extract a span from a syn::Expr.
-fn span_of_syn(expr: &syn::Expr) -> Span {
-    expr.span()
 }

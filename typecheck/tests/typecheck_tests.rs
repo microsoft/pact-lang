@@ -12,7 +12,7 @@ use syntax::*;
 
 /// Parse a HADL program and type-check it. Returns Ok(()) or the errors.
 fn check(src: &str) -> Result<(), Vec<TypeError>> {
-    let program: Program = syn::parse_str(src).expect("parse failed");
+    let program: Program = syntax::parse_program(src).expect("parse failed");
     check_program(&program)
 }
 
@@ -175,20 +175,6 @@ fn seq_returns_last() {
         workflow f() -> Size {
             "ignored"
             42
-        }
-    "#);
-}
-
-// ===========================================================================
-// Concurrency
-// ===========================================================================
-
-#[test]
-fn await_passthrough() {
-    ok(r#"
-        workflow f() -> String {
-            let handle: String = tool "fetch"
-            await handle
         }
     "#);
 }
@@ -603,16 +589,6 @@ fn err_non_bool_condition() {
         "#,
         "Bool",
     );
-}
-
-#[test]
-fn await_on_non_future_passthrough() {
-    // With async removed, await is a no-op that just returns the value's type.
-    ok(r#"
-        workflow f() -> String {
-            await "not async"
-        }
-    "#);
 }
 
 #[test]
