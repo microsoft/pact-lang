@@ -185,7 +185,7 @@ pub enum RuntimeEvent {
 | Type | Description |
 |------|-------------|
 | `ValidationError` | Schema validation failed (type mismatch, out of range, pattern, etc.) |
-| `RuntimeError` | Runtime execution error (schema conversion, SDK error, plugin error, etc.) |
+| `RuntimeError` | Runtime execution error (schema conversion, SDK error, policy violation, etc.) |
 | `InferenceError` | Cannot infer schema (e.g., heterogeneous array) |
 
 ### ValidationError Variants
@@ -202,15 +202,11 @@ pub enum RuntimeEvent {
 
 ### RuntimeError Variants
 
-- `NoStartNode` - Graph has no entry point
-- `InvalidNode` - Invalid node index
 - `SchemaConversion(String)` - Schema conversion error
 - `SchemaValidation(ValidationError)` - Validation failed
 - `Input(String)` - Input error
 - `CopilotSdk(String)` - Copilot SDK error
 - `Json(serde_json::Error)` - JSON parsing error
-- `PluginNotFound(String)` - Plugin not found
-- `Plugin(String, String)` - Plugin error (plugin name, message)
 - `PolicyViolation(String)` - Policy violation
 
 ## Testing

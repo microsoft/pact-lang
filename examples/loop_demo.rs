@@ -5,7 +5,7 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() {
     let program = hadl! {
-        workflow plugin_demo() -> String {
+        workflow loop_demo() -> String {
             var cont: Bool = true
             var last_result = ""
             while (cont) {

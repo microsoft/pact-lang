@@ -372,7 +372,7 @@ EXPR              = <any valid Rust expression> ;
 | [`syntax`](syntax/) | AST types and `syn`-based parsing for the eDSL |
 | [`typecheck`](typecheck/) | Bidirectional type checker for compile-time validation |
 | [`parser`](parser/) | Proc-macro crate exporting the `hadl!` macro |
-| [`policy`](policy/) | Cedar-based authorization and data lineage |
+| [`policy`](policy/) | Cedar-based runtime authorization for workflows |
 | [`runtime`](runtime/) | Tree-walking AST interpreter with Copilot SDK integration |
 | [`dashboard`](dashboard/) | Event-driven TUI visualization with ratatui |
 | [`cli`](cli/) | Command-line interface (`hadl` binary) |
