@@ -1,7 +1,7 @@
 //! HADL CLI — command-line interface for running HADL programs.
 //!
-//! Loads HADL source files, parses them at runtime via `syn::parse_str`,
-//! and runs them through the AST interpreter with optional TUI dashboard.
+//! Loads .hadl source files, parses them via pest, and runs them through
+//! the AST interpreter with optional TUI dashboard.
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use policy::{CedarValidator, PolicySpec};
 use runtime::{CopilotClient, InputProvider, Interpreter, InterpreterContext};
+use syntax::Pragma;
 use types::{RuntimeError, RuntimeEvent};
 
 // ---------------------------------------------------------------------------
@@ -21,14 +22,14 @@ use types::{RuntimeError, RuntimeEvent};
 #[command(name = "hadl")]
 #[command(about = "HADL - Hierarchical Agent Dataflow Language")]
 struct Cli {
-    /// HADL program file
+    /// HADL program file (.hadl)
     program: std::path::PathBuf,
 
     /// Run with interactive TUI dashboard
     #[arg(long)]
     tui: bool,
 
-    /// Path to Cedar policy file (JSON)
+    /// Path to Cedar policy file (JSON) — overrides @policy pragma
     #[arg(long)]
     policy: Option<std::path::PathBuf>,
 
@@ -67,11 +68,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Read and parse the HADL source file
     let source = std::fs::read_to_string(&cli.program)
         .map_err(|e| format!("failed to read {}: {e}", cli.program.display()))?;
-    let program: syntax::Program = syn::parse_str(&source)
+    let program = syntax::parse_program(&source)
         .map_err(|e| format!("parse error: {e}"))?;
 
-    // Load policy if specified
-    let policy_validator = if let Some(policy_path) = &cli.policy {
+    // Load policy: CLI flag takes precedence over @policy pragma
+    let policy_path = cli.policy.clone().or_else(|| {
+        program.pragmas.iter().find_map(|p| match p {
+            Pragma::Policy(lit) => {
+                // Resolve relative to the program file's directory
+                let base = cli.program.parent().unwrap_or(std::path::Path::new("."));
+                Some(base.join(&lit.value))
+            }
+        })
+    });
+
+    let policy_validator = if let Some(policy_path) = &policy_path {
         let policy_json = std::fs::read_to_string(policy_path)
             .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
         let spec: PolicySpec = serde_json::from_str(&policy_json)

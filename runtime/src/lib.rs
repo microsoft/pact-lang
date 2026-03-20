@@ -183,6 +183,12 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(result)
             }
 
+            // --- JavaScript ---
+            Expr::Js(js_expr) => {
+                let code = self.interpolate_str(&js_expr.code);
+                eval_js(&code, &self.env)
+            }
+
             // --- If ---
             Expr::If { cond, then_body, else_body } => {
                 let c = self.eval(cond).await?;
@@ -219,12 +225,6 @@ impl<I: InputProvider> Interpreter<I> {
                     results.push(r);
                 }
                 Ok(JsonValue::Array(results))
-            }
-
-            // --- Await ---
-            Expr::Await(inner) => {
-                // With async removed, await simply evaluates its argument.
-                self.eval(inner).await
             }
 
             // --- Array ---
@@ -338,11 +338,6 @@ impl<I: InputProvider> Interpreter<I> {
     fn interpolate_prompt(&self, prompt: &Prompt) -> String {
         match prompt {
             Prompt::Lit(lit) => self.interpolate_str(&lit.value),
-            Prompt::Antiquote(_) => {
-                // Antiquoted Rust expressions are opaque at interpretation time.
-                // They would need codegen support to work properly.
-                "[antiquoted expression]".to_string()
-            }
         }
     }
 
@@ -401,8 +396,89 @@ async fn cmp_op<I: InputProvider>(
 }
 
 // ---------------------------------------------------------------------------
-// Errors
+// JavaScript evaluation via Boa
 // ---------------------------------------------------------------------------
+
+/// Evaluate a JavaScript expression and convert the result to a JSON value.
+fn eval_js(code: &str, env: &HashMap<String, (JsonValue, bool)>) -> Result<JsonValue, InterpreterError> {
+    use boa_engine::{Context, Source};
+
+    let mut context = Context::default();
+
+    // Inject HADL variables into JS global scope
+    for (name, (value, _)) in env {
+        let js_val = json_to_js(&value, &mut context);
+        context.register_global_property(
+            boa_engine::js_string!(name.as_str()),
+            js_val,
+            boa_engine::property::Attribute::all(),
+        ).map_err(|e| InterpreterError::JsError(format!("Failed to set {name}: {e}")))?;
+    }
+
+    // Evaluate the JS expression
+    let result = context.eval(Source::from_bytes(code))
+        .map_err(|e| InterpreterError::JsError(format!("{e}")))?;
+
+    js_to_json(&result, &mut context)
+}
+
+/// Convert a serde_json::Value to a Boa JsValue.
+fn json_to_js(val: &JsonValue, ctx: &mut boa_engine::Context) -> boa_engine::JsValue {
+    match val {
+        JsonValue::Null => boa_engine::JsValue::null(),
+        JsonValue::Bool(b) => boa_engine::JsValue::from(*b),
+        JsonValue::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                boa_engine::JsValue::from(i as f64)
+            } else {
+                boa_engine::JsValue::from(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        JsonValue::String(s) => boa_engine::JsValue::from(boa_engine::js_string!(s.as_str())),
+        JsonValue::Array(arr) => {
+            let js_arr = boa_engine::object::builtins::JsArray::new(ctx);
+            for elem in arr {
+                let js_elem = json_to_js(elem, ctx);
+                js_arr.push(js_elem, ctx).unwrap_or_default();
+            }
+            js_arr.into()
+        }
+        JsonValue::Object(obj) => {
+            let js_obj = boa_engine::JsObject::with_null_proto();
+            for (key, val) in obj {
+                let js_val = json_to_js(val, ctx);
+                js_obj.set(
+                    boa_engine::property::PropertyKey::from(boa_engine::js_string!(key.as_str())),
+                    js_val,
+                    false,
+                    ctx,
+                ).unwrap_or_default();
+            }
+            js_obj.into()
+        }
+    }
+}
+
+/// Convert a Boa JsValue to a serde_json::Value.
+fn js_to_json(val: &boa_engine::JsValue, ctx: &mut boa_engine::Context) -> Result<JsonValue, InterpreterError> {
+    if val.is_null() || val.is_undefined() {
+        Ok(JsonValue::Null)
+    } else if let Some(b) = val.as_boolean() {
+        Ok(JsonValue::Bool(b))
+    } else if let Some(n) = val.as_number() {
+        Ok(JsonValue::Number(serde_json::Number::from_f64(n)
+            .unwrap_or(serde_json::Number::from(0))))
+    } else if let Some(s) = val.as_string() {
+        Ok(JsonValue::String(s.to_std_string_escaped()))
+    } else if val.is_object() {
+        // Try to serialize via JSON.stringify
+        let json_opt = val.to_json(ctx)
+            .map_err(|e| InterpreterError::JsError(format!("Failed to serialize JS value: {e}")))?;
+        Ok(json_opt.unwrap_or(JsonValue::Null))
+    } else {
+        Ok(JsonValue::String(val.display().to_string()))
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum InterpreterError {
@@ -432,6 +508,9 @@ pub enum InterpreterError {
 
     #[error("copilot SDK error: {0}")]
     CopilotError(String),
+
+    #[error("JavaScript error: {0}")]
+    JsError(String),
 
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
@@ -464,7 +543,7 @@ mod tests {
     }
 
     fn parse_program(src: &str) -> Program {
-        syn::parse_str(src).expect("parse failed")
+        syntax::parse_program(src).expect("parse failed")
     }
 
     #[tokio::test]
@@ -771,16 +850,6 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::PolicyViolation(_)));
-    }
-
-    // --- Await passthrough ---
-
-    #[tokio::test]
-    async fn await_passes_through() {
-        let prog = parse_program(r#"workflow f() -> String { await "hello" }"#);
-        let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
-        assert_eq!(result, JsonValue::String("hello".into()));
     }
 
     // --- Error variants ---

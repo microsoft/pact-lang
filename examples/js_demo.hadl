@@ -1,0 +1,11 @@
+// Example demonstrating JavaScript interop
+// js expressions can access HADL variables and return values
+
+workflow js_demo() -> Size {
+    let x: Size = js 2 + 3
+    let name = user "What is your name?"
+    let greeting: String = js "Hello, " + name + "!"
+    user "JS says: {greeting}"
+    let result: Size = js x * 10
+    result
+}

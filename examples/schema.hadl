@@ -1,0 +1,14 @@
+workflow schema_builder() -> Schema {
+    var request = user "What data schema are we building today?"
+    var retry: Bool = true
+    var schema: Schema = tool "Create a JSON schema for: {request}"
+    while (retry) {
+        request = user "Does this schema look ok? Provide feedback:\n{schema}"
+        retry = tool "convert {request} to Bool"
+        if (retry) {
+            user "Apologies, retrying..."
+            schema = tool "Create a JSON schema for: {request}"
+        }
+    }
+    schema
+}

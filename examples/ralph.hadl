@@ -1,0 +1,11 @@
+type Requirement = { title: String, description: String }
+
+workflow ralph() -> String {
+    let request = user "What do you want to build?"
+    let requirements: [Requirement] = tool "Break down into requirements: {request}" as "planner"
+    for req in requirements {
+        let impl_result: String = tool "Implement: {req.title} - {req.description}" as "implementer"
+        user "Implemented {req.title}: {impl_result}"
+    }
+    tool "Summarize everything that was accomplished" as "summarizer"
+}
