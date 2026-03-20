@@ -4,18 +4,15 @@ Core types for the HADL workspace.
 
 ## Overview
 
-This crate provides the foundational types used across all HADL crates: JSON Schema types, values, states, edges, events, and errors.
+This crate provides the foundational types used across all HADL crates: JSON Schema types, values, events, and errors.
 
 ## Public Exports
 
 ```rust
-// Main types
-pub use edges::Edge;
 pub use errors::{DiagnosticReporter, RuntimeError, ValidationError, find_json_path_offset};
 pub use events::{Event, RuntimeEvent};
 pub use has_schema::{HasSchema, InferenceError};
 pub use schema::SchemaType;
-pub use states::State;
 pub use value::Value;
 ```
 
@@ -25,9 +22,7 @@ pub use value::Value;
 |--------|-------------|
 | `schema` | JSON Schema ADT (`SchemaType`), validation, and `meta_schema()` |
 | `value` | Type-safe JSON value wrapper (`Value`) |
-| `states` | State types (`User`, `Tool`) |
-| `edges` | Edge type (`Ok`, `Err`) |
-| `errors` | Error types (`ValidationError`, `RuntimeError`) |
+| `errors` | Error types (`ValidationError`, `RuntimeError`) and diagnostics |
 | `events` | Runtime events (`RuntimeEvent`, `Event` trait) |
 | `has_schema` | `HasSchema` trait for validation and inference |
 
@@ -164,40 +159,19 @@ let inferred = value.infer().unwrap();
 // SchemaType::Object { properties: {name: String, age: Integer}, required: [] }
 ```
 
-## States
-
-Node types in a HADL graph:
-
-```rust
-pub enum State {
-    User { prompt: String, schema: SchemaType },
-    Tool { description: String, schema: SchemaType },
-}
-```
-
-## Edges
-
-Control flow between nodes:
-
-```rust
-pub enum Edge {
-    Ok,   // Success path
-    Err,  // Error/rejection path
-}
-```
-
 ## RuntimeEvent
 
 Events emitted during runtime execution:
 
 ```rust
 pub enum RuntimeEvent {
-    Started,                        // Runtime started
-    NodeEntered(NodeIndex),         // Moved to a new node
+    Started,                        // Runtime started execution
+    WorkflowEntered(String),        // Entered a workflow
+    ExprEvaluating(String),         // Evaluating an expression
     UserPrompt(String),             // Waiting for user input
     UserInput(Value),               // User provided input
     ToolExecuting(String),          // Tool is being executed
-    ToolComplete(Value),            // Tool completed
+    ToolComplete(Value),            // Tool execution completed
     ReasoningDelta(String),         // Streaming reasoning delta
     Reasoning(String),              // Complete reasoning block
     AssistantDelta(String),         // Streaming assistant message
@@ -211,7 +185,7 @@ pub enum RuntimeEvent {
 | Type | Description |
 |------|-------------|
 | `ValidationError` | Schema validation failed (type mismatch, out of range, pattern, etc.) |
-| `RuntimeError` | Runtime execution error (no start node, invalid node, SDK error, etc.) |
+| `RuntimeError` | Runtime execution error (schema conversion, SDK error, plugin error, etc.) |
 | `InferenceError` | Cannot infer schema (e.g., heterogeneous array) |
 
 ### ValidationError Variants
@@ -235,6 +209,9 @@ pub enum RuntimeEvent {
 - `Input(String)` - Input error
 - `CopilotSdk(String)` - Copilot SDK error
 - `Json(serde_json::Error)` - JSON parsing error
+- `PluginNotFound(String)` - Plugin not found
+- `Plugin(String, String)` - Plugin error (plugin name, message)
+- `PolicyViolation(String)` - Policy violation
 
 ## Testing
 
