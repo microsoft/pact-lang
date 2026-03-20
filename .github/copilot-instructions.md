@@ -11,15 +11,16 @@ cargo test
 
 # Run tests for a specific crate
 cargo test -p types
-cargo test -p graph
-cargo test -p runtime
-cargo test -p plugin
 cargo test -p syntax
 cargo test -p typecheck
 cargo test -p parser
+cargo test -p runtime
+cargo test -p policy
+cargo test -p dashboard
+cargo test -p cli
 
 # Run a single test by name
-cargo test test_example_graph
+cargo test test_parse_let_binding
 
 # Build all eDSL examples
 cargo build --examples -p runtime
@@ -27,35 +28,32 @@ cargo build --examples -p runtime
 # Install CLI locally
 cargo install --path cli
 
-# Run with TUI dashboard (JSON graph, legacy)
-hadl tui examples/schema.json
+# Run a HADL program with TUI dashboard
+hadl program.hadl --tui
 
-# Run headless (JSON graph, legacy)
-hadl run examples/schema.json
+# Run headless
+hadl program.hadl
+
+# Run with Copilot SDK backend and Cedar policy file
+hadl program.hadl --copilot --policy policy.json
 ```
 
 ## Architecture
 
-HADL is a runtime for executing agentic programs as directed graphs, built on the Copilot SDK. Programs are written in an expression-based Rust eDSL (`hadl!` macro) that compiles to graph IR.
+HADL is a runtime for executing agentic programs, built on the Copilot SDK. Programs are written in an expression-based Rust eDSL (`hadl!` macro) that is type-checked at compile time and interpreted via a tree-walking AST interpreter at runtime.
 
 ### Workspace Crates (dependency order)
 
-1. **`types`** - Core types: `SchemaType`, `Value`, `State`, `Edge`, `RuntimeEvent`, errors
-2. **`graph`** - `HadlGraph` using petgraph; JSON serialization for graph files
-3. **`syntax`** - AST types (`Program`, `Type`, `Expr`, …), `syn`-based parsing, `Display` impls
-4. **`typecheck`** - Bidirectional type checker: `infer`/`check`/`subtype`/`check_program`
-5. **`parser`** - Proc-macro crate exporting the `hadl!` macro (parse → typecheck → stub codegen)
-5. **`plugin`** - `StateTrait` interface and `PluginManager` for extensible execution
-6. **`plugin-js`** - JavaScript plugin via Boa engine
-7. **`plugin-bash`** - Shell command plugin via tokio::process
-8. **`policy`** - Cedar-based authorization: `(Principal, Action, Resource)` triplets, data lineage
-9. **`runtime`** - `HadlRuntime` executes graphs with `InputProvider` trait for user I/O
-10. **`dashboard`** - TUI visualization with ratatui
-11. **`cli`** - `hadl` binary combining runtime + dashboard
+1. **`types`** — `SchemaType`, `Value`, `RuntimeEvent`, `RuntimeError`, `ValidationError`, `HasSchema` trait
+2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), `syn`-based parsing, `Display`/`ToTokens` impls
+3. **`typecheck`** — Bidirectional type checker: `infer`/`check`/`subtype`/`check_program`
+4. **`parser`** — Proc-macro crate exporting the `hadl!` macro (parse → typecheck → AST codegen)
+5. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets, data lineage
+6. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper
+7. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
+8. **`cli`** — `hadl` binary combining runtime + dashboard + policy
 
-### eDSL Macro Architecture
-
-The `hadl!` proc-macro follows a 4-phase design (parse → typecheck → AST → codegen):
+### Macro Pipeline
 
 ```
 hadl! { ... }
@@ -63,53 +61,50 @@ hadl! { ... }
 syntax::Program (AST)
     ↓ [typecheck::check_program in typecheck/src/lib.rs]
 Type-validated AST (compile errors on failure)
-    ↓ [codegen — future phase]
-HadlGraph builder calls
+    ↓ [ToTokens impls in syntax/src/ast.rs]
+Rust code that reconstructs the Program AST at runtime
+    ↓ [runtime::Interpreter]
+Tree-walking evaluation with Copilot SDK calls
 ```
 
-- **`syntax/src/ast.rs`** — AST node types: `Program`, `Declaration`, `WorkflowDecl`, `TypeDecl`, `Type` (10 variants incl. `Unit`), `Expr` (21 variants), `Prompt`, `FieldInit`, plus `Display` for `Type`
-- **`syntax/src/parse.rs`** — `impl Parse for T` for all AST nodes, plus expression parser with precedence levels
+The `hadl!` macro type-checks at **compile time** and emits Rust code that builds a `syntax::Program` value. At **runtime**, the `Interpreter` tree-walks this AST — there is no intermediate graph IR.
+
+### Key Source Files
+
+- **`syntax/src/ast.rs`** — AST node types: `Program`, `Declaration`, `WorkflowDecl`, `TypeDecl`, `Type` (9 variants), `Expr` (25 variants), `Prompt`, `FieldInit`
+- **`syntax/src/parse.rs`** — `impl Parse for T` for all AST nodes, expression parser with precedence levels
 - **`syntax/src/keywords.rs`** — Custom keyword definitions (`workflow`, `user`, `tool`, `agent`, `parallel`, `var`)
-- **`typecheck/src/lib.rs`** — Bidirectional type checker: `TypeEnv`, `TypeError` (13 variants with spans), `infer`/`check`/`subtype`/`check_program`
-- **`parser/src/lib.rs`** — Proc-macro entry point: parse → typecheck → emit errors or stub expansion
+- **`typecheck/src/lib.rs`** — `TypeEnv`, `TypeError` (13 variants with spans), `infer`/`check`/`subtype`/`check_program`
+- **`parser/src/lib.rs`** — Proc-macro entry point: parse → typecheck → emit errors or `quote!` AST reconstruction
+- **`runtime/src/lib.rs`** — `Interpreter`, `InterpreterContext`, `InputProvider` trait, `StdinInput`
+- **`runtime/src/copilot.rs`** — `CopilotClient` wrapping the Copilot SDK for tool/agent calls
 
-### Data Flow
-
-```
-hadl! { workflow foo(...) -> T { expr } } → syntax::Program (AST) → [future] HadlGraph → HadlRuntime.run()
-  - User state  → InputProvider.prompt() → validate → Ok/Err edge
-  - Tool state  → Copilot SDK session → tool call → Ok edge
-  - Plugin state → PluginManager.execute() → Ok/Err edge
-```
-
-### Key Types
-
-- **`State`** enum: `User { prompt, inputs, output }`, `Tool { description, policies, inputs, output }`, `Plugin { plugin_type, command, inputs, output }`
-- **`Edge`** struct with `kind: EdgeKind` (Ok/Err) and `binding: String` for data flow
-- **`SchemaType`** - JSON Schema ADT with subtyping via `PartialOrd`
-- **`Value`** - newtype over `serde_json::Value` with schema validation
-- **`HasSchema`** trait - `validate()` + `infer()` implemented by `Value`, `SchemaType`, `HadlGraph`
-
-### eDSL Syntax (expression-based)
+### Runtime Execution Model
 
 ```rust
-hadl! {
-    // Type declarations
-    type Person = { name: String, age: Size }
-
-    // Workflows are typed functions
-    workflow greet(name: String) -> String {
-        let greeting: String = tool "Hello {name}"
-        user "Your greeting: {greeting}"
-    }
-
-    // Expressions: let, var, assignment, for, while, if/else, async/await
-    // Prompts: user, tool, agent (with string or #antiquotation)
-    // Data: records { k = v }, arrays [a, b], update { r | k = v }
-    // Operators: ==, !=, <, <=, >, >=, .field, [index]
-    // Sequencing: newlines or explicit ";"
+// InterpreterContext holds all runtime dependencies
+InterpreterContext {
+    input_provider: Arc<I>,                    // InputProvider impl (StdinInput or TUI)
+    copilot_client: Option<Arc<CopilotClient>>,
+    policy_validator: Option<Arc<CedarValidator>>,
+    event_tx: Option<UnboundedSender<RuntimeEvent>>,
 }
 ```
+
+The `Interpreter` evaluates expressions recursively:
+- **`user "prompt"`** → calls `InputProvider::prompt()`, emits `UserPrompt`/`UserInput` events
+- **`tool "prompt"`** → calls `CopilotClient::tool_call()`, emits `ToolExecuting`/`ToolComplete` events
+- **`agent "prompt"`** → calls `CopilotClient::agent_call()`
+- Before tool/agent calls, `check_policy()` validates against Cedar policies if configured
+- All values are `serde_json::Value` at runtime
+
+### Key Types (types/ crate)
+
+- **`SchemaType`** — JSON Schema ADT with subtyping via `PartialOrd`
+- **`Value`** — newtype over `serde_json::Value` with schema validation
+- **`HasSchema`** trait — `validate()` + `infer()` for schema-aware types
+- **`RuntimeEvent`** — event enum for dashboard communication (Started, UserPrompt, ToolExecuting, Completed, etc.)
+- **`RuntimeError`** / **`ValidationError`** — error types deriving `thiserror::Error`
 
 ## Key Conventions
 
@@ -122,8 +117,8 @@ hadl! {
 - `impl Parse` for all AST nodes lives in `parse.rs` with helper functions
 - Parsing precedence: primary → postfix (`.field`, `[i]`) → comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) → sequencing (`;`)
 - Record disambiguation: type uses `:` (`{ name: String }`), expr uses `=` (`{ name = "John" }`), update uses `|` (`{ r | name = "Matt" }`)
-- `syn::Expr` doesn't impl Debug → manual Debug impl for `Prompt` enum
-- String interpolation `{var}` in `LitStr` is stored as-is; resolution is a codegen concern
+- `syn::Expr` doesn't impl `Debug` → manual `Debug` impl for `Prompt` enum
+- String interpolation `{var}` in `LitStr` is stored as-is; resolution happens in the interpreter
 
 ### Antiquotation
 
@@ -143,44 +138,26 @@ Prompt arguments accept either a string literal or a `#`-prefixed Rust expressio
 - **Array/Async covariance**, arrow contravariance in arg / covariance in return
 - **Deep type resolution**: `Named("Foo")` is recursively expanded through type declarations
 - **Workflow typing**: `workflow f(a: A, b: B) -> R` gets curried arrow type `(A -> (B -> R))`; body checked `≤ R`
-- **`TypeError`**: 14 variants with `thiserror::Error`, all carrying `proc_macro2::Span` for precise compile errors
+- **`TypeError`**: 13 variants with `thiserror::Error`, all carrying `proc_macro2::Span` for precise compile errors
 - **Two-pass `check_program`**: collect type + workflow declarations, then check each workflow body
-
-### Plugin Implementation
-
-Plugins implement `StateTrait`:
-
-```rust
-#[async_trait]
-impl StateTrait for MyPlugin {
-    fn plugin_type(&self) -> &'static str { "my_type" }
-    async fn eval(&self, command: &str, inputs: &HashMap<String, Value>,
-                  output_schema: &SchemaType, events: PluginEventSender)
-        -> Result<Value, RuntimeError>;
-}
-```
-
-Register via `PluginManager::register(Arc::new(MyPlugin))`.
 
 ### Error Handling
 
-- Use `types::RuntimeError` variants for runtime failures
-- `StatefulError` wraps `RuntimeError` with node context
-- Validation errors use `types::ValidationError`
+- `types::RuntimeError` for runtime failures, `types::ValidationError` for schema validation
+- `runtime::InterpreterError` wraps `RuntimeError` with interpreter-specific variants (UndefinedVariable, PolicyViolation, etc.)
 - All errors derive `thiserror::Error`
 
 ### Async Runtime
 
 - Tokio async throughout; `#[tokio::main]` in CLI
 - `InputProvider` trait is async for TUI integration
-- Plugins receive `PluginEventSender` channel for streaming stdout/stderr
+- `Interpreter::eval()` returns `Pin<Box<dyn Future>>` for recursive async evaluation
+- The interpreter emits `RuntimeEvent`s through an unbounded channel for dashboard consumption
 
-### Testing
+### Testing Patterns
 
-- Unit tests in each crate under `#[cfg(test)]`
-- Parser tests use `syn::parse_str::<T>()` pattern for individual constructs
-- 70 inline parser tests + 10 integration tests covering every grammar rule
-- 62 type checker tests (literals, bindings, control flow, data, subtyping, oracle, errors)
-- Integration tests in `runtime/tests/` and `types/tests/`
-- `MockInputProvider` struct (in runtime tests) for testing user interactions
-- Property-based tests via `proptest` for schema subtyping invariants
+- Parser tests use `syn::parse_str::<T>()` for individual constructs (~71 tests in `syntax/src/parse.rs`)
+- Runtime integration tests in `runtime/tests/`: `codegen_tests.rs` (end-to-end macro → interpreter) and `roundtrip_tests.rs` (AST reconstruction fidelity)
+- Schema tests in `types/tests/`: subtyping laws, validation, JSON↔SchemaType conversion, diagnostics
+- Property-based tests via `proptest` in `types/tests/schema_subtyping.rs` for subtyping invariants (reflexivity, transitivity, antisymmetry)
+- Test input provider: `MockInput(Vec<String>)` struct defined locally in runtime test files, implements `InputProvider`

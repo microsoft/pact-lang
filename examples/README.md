@@ -8,8 +8,8 @@ Example workflows demonstrating HADL's embedded DSL.
 # Build all examples
 cargo build --examples -p runtime
 
-# Run a specific example (note: codegen not yet implemented, these parse-only for now)
-cargo run --example schema -p runtime
+# Run a specific example
+cargo run --example hello -p runtime
 ```
 
 ## Examples
@@ -20,7 +20,7 @@ cargo run --example schema -p runtime
 | `schema.rs` | Interactive JSON schema builder with `var`/`while` feedback loop |
 | `architect.rs` | Meta-workflow that generates and iterates on HADL workflows |
 | `parallel.rs` | Async/await parallel computation |
-| `plugin_demo.rs` | Text transformation with mutable loop control |
+| `loop_demo.rs` | Text transformation with mutable loop control |
 | `policy_demo.rs` | File analysis with type definitions |
 | `antiquote.rs` | Rust antiquotation (`#expr`) in prompts |
 | `code_review.rs` | Code review agent — reviews diff file-by-file with `for`/records |

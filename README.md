@@ -1,6 +1,6 @@
 # HADL - Hierarchical Agent Dataflow Language
 
-A runtime system for executing agentic programs written in a human-readable DSL, compiled to directed graphs and executed on top of [copilot-sdk-rust](https://github.com/copilot-community-sdk/copilot-sdk-rust).
+A runtime system for executing agentic programs written in a human-readable DSL, interpreted via a tree-walking AST interpreter built on [copilot-sdk-rust](https://github.com/copilot-community-sdk/copilot-sdk-rust).
 
 ## Overview
 
@@ -8,11 +8,11 @@ HADL provides:
 - **An expression-based Agent DSL** embedded in Rust via proc-macro (`hadl!`)
 - **Typed workflows** as first-class functions with parameters and return types
 - **Three prompt types**: `user` (human), `tool` (LLM tool call), `agent` (LLM agent)
-- **Async/await** for concurrent task execution
-- **Graph-based compilation** — programs compile to a Control Flow Graph (petgraph)
-- **Plugin system**: Dynamically add custom state types (JavaScript, Bash, etc.)
+- **Async/await** syntax for concurrent task execution
+- **Bidirectional type checking** at compile time via proc-macro
+- **Cedar-based authorization** — runtime policy enforcement for tool/agent calls
 - **Strongly-typed values** with validation and subtyping at the runtime level
-- **TUI Dashboard**: Real-time visualization with ratatui
+- **TUI Dashboard**: Real-time event-driven visualization with ratatui
 
 ## Quick Start
 
@@ -20,13 +20,16 @@ HADL provides:
 # Build and install the CLI
 cargo install --path cli
 
-# Run with TUI dashboard (currently loads JSON graph files)
-hadl tui path/to/graph.json
+# Run with TUI dashboard
+hadl program.hadl --tui
 
-# Run headless (no TUI)
-hadl run path/to/graph.json
+# Run headless (stdin input)
+hadl program.hadl
 
-# Build eDSL examples (parse-only until codegen is implemented)
+# Run with Copilot SDK backend and Cedar policy enforcement
+hadl program.hadl --copilot --policy policy.json
+
+# Build eDSL examples
 cargo build --examples -p runtime
 ```
 
@@ -365,47 +368,41 @@ EXPR              = <any valid Rust expression> ;
 
 | Crate | Description |
 |-------|-------------|
-| [`types`](types/) | Core types: `SchemaType`, `Value`, `State`, `Edge`, errors, events |
-| [`graph`](graph/) | Graph data structure and serialization for HADL programs |
+| [`types`](types/) | Core types: `SchemaType`, `Value`, `RuntimeEvent`, errors |
 | [`syntax`](syntax/) | AST types and `syn`-based parsing for the eDSL |
+| [`typecheck`](typecheck/) | Bidirectional type checker for compile-time validation |
 | [`parser`](parser/) | Proc-macro crate exporting the `hadl!` macro |
-| [`runtime`](runtime/) | Execution engine with Copilot SDK integration |
-| [`dashboard`](dashboard/) | Terminal UI for visualization |
-| [`cli`](cli/) | Command-line interface (`hadl` binary) |
-| [`plugin`](plugin/) | Plugin system: `StateTrait`, `PluginManager` |
-| [`plugin-js`](plugin-js/) | JavaScript plugin (Boa engine) |
-| [`plugin-bash`](plugin-bash/) | Shell/Bash plugin (tokio::process) |
 | [`policy`](policy/) | Cedar-based authorization and data lineage |
+| [`runtime`](runtime/) | Tree-walking AST interpreter with Copilot SDK integration |
+| [`dashboard`](dashboard/) | Event-driven TUI visualization with ratatui |
+| [`cli`](cli/) | Command-line interface (`hadl` binary) |
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                           cli                                   │
-│  ┌─────────────────┐    ┌──────────────────┐                    │
-│  │ TuiInputProvider│◄───│ HadlRuntime      │                    │
-│  │ (impl InputProv)│    │                  │                    │
-│  └────────┬────────┘    │ ┌──────────────┐ │                    │
-│           │             │ │ HadlGraph    │ │                    │
-│   channels│             │ │ ┌──────────┐ │ │                    │
-│           ▼             │ │ │State enum│ │ │                    │
-│  ┌─────────────────┐    │ │ │User/Tool │ │ │ ──RuntimeEvent──►  │
-│  │ HadlDashboard   │◄───┼─┤ └──────────┘ │ │                    │
-│  │                 │    │ │ ┌──────────┐ │ │                    │
-│  │ ┌─────────────┐ │    │ │ │Edge enum │ │ │                    │
-│  │ │DashboardStte│ |    │ │ │ Ok/Err   │ │ │                    │
-│  │ └─────────────┘ │    │ │ └──────────┘ │ │                    │
-│  └─────────────────┘    │ └──────────────┘ │                    │
-│                         └──────────────────┘                    │
-│                                  │                              │
-│                                  ▼                              │
-│                         ┌──────────────────┐                    │
-│                         │ Copilot SDK      │                    │
-│                         │ (Client, Session)│                    │
-│                         └──────────────────┘                    │
-└─────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                            cli                                    │
+│  ┌─────────────────┐    ┌───────────────────────┐                 │
+│  │ TuiInputProvider│◄───│ Interpreter<I>        │                 │
+│  │ (impl InputProv)│    │                       │                 │
+│  └────────┬────────┘    │  syntax::Program (AST)│                 │
+│           │             │  ┌───────────────────┐│                 │
+│   channels│             │  │ InterpreterContext ││                 │
+│           ▼             │  │  · InputProvider   ││──RuntimeEvent─► │
+│  ┌─────────────────┐    │  │  · CopilotClient  ││                 │
+│  │ HadlDashboard   │◄───┤  │  · CedarValidator ││                 │
+│  │ (event log +    │    │  │  · event_tx       ││                 │
+│  │  input prompt)  │    │  └───────────────────┘│                 │
+│  └─────────────────┘    └───────────┬───────────┘                 │
+│                                     │                             │
+│                                     ▼                             │
+│                          ┌──────────────────┐                     │
+│                          │ Copilot SDK      │                     │
+│                          │ (tool/agent call)│                     │
+│                          └──────────────────┘                     │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ---
