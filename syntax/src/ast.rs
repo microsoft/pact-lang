@@ -1,14 +1,42 @@
-use proc_macro2::Span;
 use std::fmt;
+
+// ---------------------------------------------------------------------------
+// Source spans
+// ---------------------------------------------------------------------------
+
+/// A source location span (byte offsets into the source text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    /// A dummy span for synthetic nodes.
+    pub fn dummy() -> Self {
+        Self { start: 0, end: 0 }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Top-level
 // ---------------------------------------------------------------------------
 
-/// A complete HADL program: a sequence of declarations.
+/// A complete HADL program: pragmas followed by declarations.
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub pragmas: Vec<Pragma>,
     pub declarations: Vec<Declaration>,
+}
+
+/// A pragma directive, e.g. `@policy "path/to/policy.json"`
+#[derive(Debug, Clone)]
+pub enum Pragma {
+    Policy(LitStr),
 }
 
 /// A top-level declaration.
@@ -42,7 +70,7 @@ pub struct Param {
 }
 
 // ---------------------------------------------------------------------------
-// Identifiers and literals (thin wrappers so syntax/ stays proc-macro-free)
+// Identifiers and literals
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -116,17 +144,17 @@ pub enum Expr {
     /// `if (cond) { then } else { else }` — else branch is optional
     If { cond: Box<Expr>, then_body: Box<Expr>, else_body: Option<Box<Expr>> },
 
-    // --- Concurrency ---
-    /// `await expr`
-    Await(Box<Expr>),
-
     // --- Prompts ---
-    /// `user "prompt"` or `user #expr`
+    /// `user "prompt"`
     User(Prompt),
     /// `tool "description" [as "name"]`
     Tool { prompt: Prompt, principal: Option<LitStr> },
     /// `agent "instruction" [as "name"]`
     Agent { prompt: Prompt, principal: Option<LitStr> },
+
+    // --- JavaScript interop ---
+    /// `js <expression>` — evaluate JavaScript and return a HADL value
+    Js(JsExpr),
 
     // --- Data constructors ---
     /// `[a, b, c]`
@@ -168,22 +196,18 @@ pub struct FieldInit {
     pub value: Expr,
 }
 
-/// The argument to a prompt: either a string literal or an antiquoted Rust expression.
-#[derive(Clone)]
+/// The argument to a prompt: a string literal with `{var}` interpolation.
+#[derive(Debug, Clone)]
 pub enum Prompt {
     /// `"string literal"` with `{var}` interpolation
     Lit(LitStr),
-    /// `#expr` or `#(complex_expr)` — an embedded Rust expression
-    Antiquote(syn::Expr),
 }
 
-impl std::fmt::Debug for Prompt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Prompt::Lit(lit) => f.debug_tuple("Lit").field(lit).finish(),
-            Prompt::Antiquote(_) => f.debug_tuple("Antiquote").field(&"<syn::Expr>").finish(),
-        }
-    }
+/// A JavaScript expression embedded in HADL.
+#[derive(Debug, Clone)]
+pub struct JsExpr {
+    pub code: String,
+    pub span: Span,
 }
 
 // ---------------------------------------------------------------------------

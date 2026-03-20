@@ -4,6 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-syn = { version = "2", features = ["full", "parsing"] }
-proc-macro2 = { version = "1", features = ["span-locations"] }
-quote = "1"
+pest = "2"
+pest_derive = "2"

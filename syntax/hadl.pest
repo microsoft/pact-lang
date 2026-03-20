@@ -1,0 +1,149 @@
+// HADL PEG grammar for pest parser
+
+// ---------------------------------------------------------------------------
+// Whitespace & comments
+// ---------------------------------------------------------------------------
+
+WHITESPACE = _{ " " | "\t" | "\r" }
+COMMENT    = _{ "//" ~ (!NEWLINE ~ ANY)* }
+NEWLINE    = _{ "\n" }
+
+// ---------------------------------------------------------------------------
+// Top-level
+// ---------------------------------------------------------------------------
+
+program = { SOI ~ NEWLINE* ~ (pragma ~ NEWLINE*)* ~ (declaration ~ NEWLINE*)* ~ EOI }
+
+pragma        = { "@" ~ pragma_kind }
+pragma_kind   = { pragma_policy }
+pragma_policy = { "policy" ~ string_lit }
+
+declaration = { workflow_decl | type_decl }
+
+type_decl     = { "type" ~ ident ~ "=" ~ ty }
+workflow_decl = { "workflow" ~ ident ~ "(" ~ params? ~ ")" ~ "->" ~ ty ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
+
+params = { param ~ ("," ~ param)* }
+param  = { ident ~ ":" ~ ty }
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+ty = { ty_arrow | ty_atom }
+
+ty_arrow = { "(" ~ ty ~ "->" ~ ty ~ ")" }
+
+ty_atom = { ty_array | ty_record | ty_unit | ty_string | ty_size | ty_bool | ty_schema | ty_named }
+
+ty_unit   = { "()" }
+ty_string = { "String" }
+ty_size   = { "Size" }
+ty_bool   = { "Bool" }
+ty_schema = { "Schema" }
+ty_array  = { "[" ~ ty ~ "]" }
+ty_record = { "{" ~ field ~ ("," ~ field)* ~ "}" }
+ty_named  = { ident }
+
+field = { ident ~ ":" ~ ty }
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+// Expression sequence: newlines or ; as separators
+expr_seq = { expr ~ ((NEWLINE+ | ";") ~ expr)* }
+
+// Single expression (handles comparison operators)
+expr = { expr_primary ~ (cmp_op ~ expr_primary)? }
+
+cmp_op = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
+
+// Primary with postfix operators (.field, [index])
+expr_primary = { expr_atom ~ postfix* }
+
+postfix = { field_access | index_access }
+field_access = { "." ~ ident }
+index_access = { "[" ~ expr ~ "]" }
+
+// Atomic expressions (no left-recursion)
+expr_atom = {
+    let_expr
+  | var_expr
+  | for_expr
+  | while_expr
+  | if_expr
+  | js_expr
+  | user_expr
+  | tool_expr
+  | agent_expr
+  | record_update
+  | record_expr
+  | array_expr
+  | paren_expr
+  | string_lit
+  | size_lit
+  | bool_lit
+  | assign_or_var
+}
+
+// --- Bindings & control flow ---
+
+let_expr = { "let" ~ ident ~ (":" ~ ty)? ~ "=" ~ expr }
+var_expr = { "var" ~ ident ~ (":" ~ ty)? ~ "=" ~ expr }
+
+// Assignment vs variable reference: both start with ident
+// If followed by "=" (not "=="), it's assignment; otherwise variable reference
+assign_or_var = { ident ~ "=" ~ !("=") ~ expr | ident }
+
+for_expr   = { "for" ~ ident ~ "in" ~ expr ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
+while_expr = { "while" ~ "(" ~ expr ~ ")" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
+if_expr    = { "if" ~ "(" ~ expr ~ ")" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" ~ else_branch? }
+else_branch = { "else" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
+
+// --- Prompts ---
+
+user_expr  = { "user" ~ string_lit }
+tool_expr  = { "tool" ~ string_lit ~ as_clause? }
+agent_expr = { "agent" ~ string_lit ~ as_clause? }
+as_clause  = { "as" ~ string_lit }
+prompt     = { string_lit }
+
+// --- JavaScript interop ---
+
+js_expr = { "js" ~ js_code }
+js_code = @{ (!NEWLINE ~ !";" ~ ANY)+ }
+
+// --- Data constructors ---
+
+array_expr = { "[" ~ (expr ~ ("," ~ expr)*)? ~ "]" }
+
+// Record expression: { name = expr, ... }
+// Record update:     { expr | name = expr, ... }
+record_update = { "{" ~ expr_primary ~ "|" ~ field_init ~ ("," ~ field_init)* ~ "}" }
+record_expr   = { "{" ~ field_init ~ ("," ~ field_init)* ~ "}" }
+field_init    = { ident ~ "=" ~ !("=") ~ expr }
+
+// --- Parenthesized ---
+
+paren_expr = { "(" ~ expr ~ ")" }
+
+// --- Literals ---
+
+string_lit   = @{ "\"" ~ string_inner ~ "\"" }
+string_inner = @{ (!"\"" ~ !"\\" ~ ANY | "\\" ~ ANY)* }
+
+size_lit = @{ ASCII_DIGIT+ }
+
+bool_lit = { "true" | "false" }
+
+// --- Identifiers ---
+
+ident = @{ !reserved ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
+
+reserved = {
+    ("workflow" | "type" | "let" | "var" | "for" | "in" | "while" | "if" | "else"
+    | "user" | "tool" | "agent" | "js" | "as" | "true" | "false"
+    | "String" | "Size" | "Bool" | "Schema")
+    ~ !(ASCII_ALPHANUMERIC | "_")
+}
