@@ -6,7 +6,6 @@
 use crate::policy_spec::{
     ActionPattern, Condition, Effect, Policy, PolicySpec, PrincipalPattern, ResourcePattern,
 };
-use crate::provenance::DataLineage;
 use crate::triplet::{Action, AuthTriplet, Resource};
 use cedar_policy::{Authorizer, Context, Entities, EntityUid, PolicySet, Request};
 use std::str::FromStr;
@@ -53,10 +52,9 @@ impl CedarValidator {
     pub fn validate_request(
         &self,
         triplet: &AuthTriplet,
-        lineage: &DataLineage,
     ) -> Result<(), (String, String)> {
         // Build Cedar entities for this single triplet
-        let entities = self.build_entities_for_triplet(triplet, lineage);
+        let entities = self.build_entities_for_triplet(triplet);
 
         // Convert triplet to Cedar request
         let request = self.triplet_to_request(triplet);
@@ -167,20 +165,6 @@ impl CedarValidator {
             }
         }
 
-        // Resource WithProvenance pre-computed attribute check
-        if let ResourcePattern::WithProvenance { .. } = &policy.resource {
-            let attr_name = format!("matches_{}", policy.id.replace('-', "_"));
-            when_conditions.push(format!("  resource.{} == true", attr_name));
-        }
-
-        // Resource File pre-computed glob match check
-        if let ResourcePattern::File { patterns } = &policy.resource {
-            if !patterns.is_empty() {
-                let attr_name = format!("matches_{}", policy.id.replace('-', "_"));
-                when_conditions.push(format!("  resource.{} == true", attr_name));
-            }
-        }
-
         // Conditions
         if !policy.conditions.is_empty() {
             let exprs: Vec<String> = policy
@@ -216,25 +200,6 @@ impl CedarValidator {
                     "resource has command && resource.command like \"*{}*\"",
                     pattern
                 )
-            }
-            Condition::ProvenanceIncludes { patterns } => {
-                let checks: Vec<String> = patterns
-                    .iter()
-                    .map(|p| {
-                        format!(
-                            "resource.provenance_contains_{}",
-                            p.replace('.', "_").replace('*', "star")
-                        )
-                    })
-                    .collect();
-                if checks.len() == 1 {
-                    checks[0].clone()
-                } else {
-                    format!("({})", checks.join(" || "))
-                }
-            }
-            Condition::BindingNameMatches { pattern } => {
-                format!("resource has name && resource.name == \"{}\"", pattern)
             }
             Condition::Or { conditions } => {
                 let exprs: Vec<String> =
@@ -292,9 +257,6 @@ impl CedarValidator {
     fn resource_to_cedar(pattern: &ResourcePattern) -> String {
         match pattern {
             ResourcePattern::Any => "".to_string(),
-            ResourcePattern::File { .. } => "is HADL::Resource::File".to_string(),
-            ResourcePattern::Binding { .. } => "is HADL::Resource::Binding".to_string(),
-            ResourcePattern::WithProvenance { .. } => "".to_string(),
             ResourcePattern::AnyOf { .. } => "".to_string(),
         }
     }
@@ -305,20 +267,14 @@ impl CedarValidator {
     fn build_entities_for_triplet(
         &self,
         triplet: &AuthTriplet,
-        lineage: &DataLineage,
     ) -> Entities {
         let mut entities_json = Vec::new();
 
         // Principal entity (the node performing the action)
         let node_id = triplet.principal.node_id;
-        let provenance_files: Vec<String> = lineage
-            .get_node_provenance(node_id)
-            .map(|p| p.source_files.iter().cloned().collect())
-            .unwrap_or_default();
 
         let principal_attrs = serde_json::json!({
             "node_type": triplet.principal.node_type,
-            "provenance_files": provenance_files,
         });
 
         entities_json.push(serde_json::json!({
@@ -327,99 +283,19 @@ impl CedarValidator {
             "parents": []
         }));
 
-        // Resource entity
-        let resource_json = match &triplet.resource {
-            Resource::File { path_pattern, .. } => {
-                let mut attrs = serde_json::json!({ "path": path_pattern });
+        // Resource entity (only NodeOutput remains)
+        let Resource::NodeOutput { node_id } = &triplet.resource;
+        let mut attrs = serde_json::json!({ "node_id": node_id });
 
-                // Pre-compute glob pattern matches for File policies
-                for policy in &self.spec.policies {
-                    if let ResourcePattern::File { patterns } = &policy.resource {
-                        let attr_name = format!("matches_{}", policy.id.replace('-', "_"));
-                        let has_match = patterns.iter().any(|pat| {
-                            glob::Pattern::new(pat)
-                                .map(|p| p.matches(path_pattern))
-                                .unwrap_or(false)
-                        });
-                        attrs[attr_name] = serde_json::Value::Bool(has_match);
-                    }
-                }
+        if let Action::ExecuteTool { description } = &triplet.action {
+            attrs["command"] = serde_json::Value::String(description.clone());
+        }
 
-                serde_json::json!({
-                    "uid": { "type": "HADL::Resource::File", "id": path_pattern },
-                    "attrs": attrs,
-                    "parents": []
-                })
-            }
-            Resource::Binding {
-                name, from_node, ..
-            } => {
-                let prov_files: Vec<String> = lineage
-                    .get_node_provenance(*from_node)
-                    .map(|p| p.source_files.iter().cloned().collect())
-                    .unwrap_or_default();
-
-                let mut attrs = serde_json::json!({
-                    "name": name,
-                    "from_node": from_node,
-                    "provenance_files": prov_files.clone(),
-                });
-
-                // Pre-compute glob pattern matches for WithProvenance policies
-                for policy in &self.spec.policies {
-                    if let ResourcePattern::WithProvenance { file_patterns } = &policy.resource {
-                        let attr_name = format!("matches_{}", policy.id.replace('-', "_"));
-                        let has_match = prov_files.iter().any(|file| {
-                            file_patterns.iter().any(|pat| {
-                                glob::Pattern::new(pat)
-                                    .map(|p| p.matches(file))
-                                    .unwrap_or(false)
-                            })
-                        });
-                        attrs[attr_name] = serde_json::Value::Bool(has_match);
-                    }
-                }
-
-                serde_json::json!({
-                    "uid": { "type": "HADL::Resource::Binding", "id": name },
-                    "attrs": attrs,
-                    "parents": []
-                })
-            }
-            Resource::NodeOutput { node_id } => {
-                let mut attrs = serde_json::json!({ "node_id": node_id });
-
-                if let Action::ExecuteTool { description } = &triplet.action {
-                    attrs["command"] = serde_json::Value::String(description.clone());
-                }
-
-                // Pre-compute provenance matches
-                let prov_files: Vec<String> = lineage
-                    .get_node_provenance(*node_id)
-                    .map(|p| p.source_files.iter().cloned().collect())
-                    .unwrap_or_default();
-
-                for policy in &self.spec.policies {
-                    if let ResourcePattern::WithProvenance { file_patterns } = &policy.resource {
-                        let attr_name = format!("matches_{}", policy.id.replace('-', "_"));
-                        let has_match = prov_files.iter().any(|file| {
-                            file_patterns.iter().any(|pat| {
-                                glob::Pattern::new(pat)
-                                    .map(|p| p.matches(file))
-                                    .unwrap_or(false)
-                            })
-                        });
-                        attrs[attr_name] = serde_json::Value::Bool(has_match);
-                    }
-                }
-
-                serde_json::json!({
-                    "uid": { "type": "HADL::Resource::Output", "id": format!("output_{}", node_id) },
-                    "attrs": attrs,
-                    "parents": []
-                })
-            }
-        };
+        let resource_json = serde_json::json!({
+            "uid": { "type": "HADL::Resource::Output", "id": format!("output_{}", node_id) },
+            "attrs": attrs,
+            "parents": []
+        });
         entities_json.push(resource_json);
 
         Entities::from_json_value(serde_json::Value::Array(entities_json), None)
@@ -443,21 +319,12 @@ impl CedarValidator {
         let action = EntityUid::from_str(&format!("HADL::Action::\"{}\"", action_name))
             .expect("Invalid action UID");
 
-        let resource = match &triplet.resource {
-            Resource::File { path_pattern, .. } => {
-                EntityUid::from_str(&format!("HADL::Resource::File::\"{}\"", path_pattern))
-                    .expect("Invalid resource UID")
-            }
-            Resource::Binding { name, .. } => {
-                EntityUid::from_str(&format!("HADL::Resource::Binding::\"{}\"", name))
-                    .expect("Invalid resource UID")
-            }
-            Resource::NodeOutput { node_id } => EntityUid::from_str(&format!(
-                "HADL::Resource::Output::\"output_{}\"",
-                node_id
-            ))
-            .expect("Invalid resource UID"),
-        };
+        let Resource::NodeOutput { node_id } = &triplet.resource;
+        let resource = EntityUid::from_str(&format!(
+            "HADL::Resource::Output::\"output_{}\"",
+            node_id
+        ))
+        .expect("Invalid resource UID");
 
         Request::new(principal, action, resource, Context::empty(), None)
             .expect("Failed to create Cedar request")
