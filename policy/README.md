@@ -1,16 +1,15 @@
 # Policy — Runtime Authorization for HADL Workflows
 
-Cedar-based runtime authorization and data provenance tracking for HADL agentic workflows.
+Cedar-based runtime authorization for HADL agentic workflows.
 
 ## Overview
 
 The policy crate enforces security constraints on HADL workflows at runtime. Every action an AI agent takes — reading files, writing files, executing tools, invoking agents — is checked against Cedar policies before execution. If a policy forbids the action, the workflow is terminated immediately (in Strict mode).
 
-The system is built on three pillars:
+The system is built on two pillars:
 
 1. **Authorization Triplets** — Every action is modeled as a `(Principal, Action, Resource)` tuple
 2. **Cedar Policy Engine** — Amazon's Cedar language evaluates permit/forbid decisions
-3. **Data Provenance** — Tracks which files contributed to each call site's data, enabling lineage-based access control
 
 ## Quick Start
 
@@ -29,15 +28,16 @@ The system is built on three pillars:
       "resource": { "type": "any" }
     },
     {
-      "id": "forbid-read-sensitive-files",
-      "description": "Block agents from reading secrets",
+      "id": "forbid-destructive-tools",
+      "description": "Block destructive shell commands",
       "effect": "forbid",
       "principal": { "type": "node_type", "node_type": "tool" },
-      "action": { "type": "read_file" },
-      "resource": {
-        "type": "file",
-        "patterns": ["*.env", "**/.ssh/*", "**/secrets/**"]
-      }
+      "action": { "type": "execute_tool" },
+      "resource": { "type": "any" },
+      "conditions": [{
+        "type": "file_matches",
+        "pattern": "rm -rf"
+      }]
     }
   ],
   "enforcement": {
@@ -110,21 +110,20 @@ Each policy has:
 
 ### Resource Patterns
 
+Resources are always `Resource::NodeOutput { node_id }` — the output of a specific call site. Resource patterns match against these:
+
 | Type | Fields | Description |
 |------|--------|-------------|
 | `any` | — | Any resource |
-| `file` | `patterns`: array of globs | File paths matching glob patterns |
-| `with_provenance` | `file_patterns`: array of globs | Data whose provenance includes files matching the patterns |
 | `any_of` | `patterns`: array | Matches if any sub-pattern matches |
 
 ### Conditions
 
-Conditions add boolean logic on top of the triplet matching:
+Conditions add boolean logic on top of the triplet matching. The `file_matches` condition checks whether the action's description or command text contains a given substring:
 
 | Type | Fields | Description |
 |------|--------|-------------|
-| `file_matches` | `pattern`: string | Command text contains the substring (e.g., `"rm -rf"`) |
-| `provenance_includes` | `patterns`: array | Data lineage includes files matching the patterns |
+| `file_matches` | `pattern`: string | Action description/command text contains the substring (e.g., `"rm -rf"`) |
 | `or` | `conditions`: array | True if any sub-condition is true |
 | `and` | `conditions`: array | True if all sub-conditions are true |
 | `not` | `condition`: object | Negates a condition |
@@ -145,60 +144,15 @@ The interpreter calls `check_policy()` before every tool or agent execution. Eac
 
 1. Assigns a monotonic call-site ID to the action
 2. Builds a `Principal` from the call-site ID and type (e.g., `"tool"` or `"agent"`)
-3. Builds an `Action` — either `ExecuteTool` or `InvokeAgent` depending on the call type
-4. Constructs the full `(Principal, Action, Resource)` authorization triplet
-5. Evaluates the triplet against Cedar policies
-6. Returns approved or denied — a denial produces a `PolicyViolation` error
+3. Builds an `Action` — either `ExecuteTool`, `ReadFile`, `WriteFile`, or `InvokeAgent`
+4. Constructs a `Resource::NodeOutput` from the call-site ID
+5. Assembles the full `(Principal, Action, Resource)` authorization triplet
+6. Evaluates the triplet against Cedar policies
+7. Returns approved or denied — a denial produces a `PolicyViolation` error
 
 For file operations (Read, Write) routed through the Copilot SDK, the permission handler maps the request kind (`read`, `write`) to an authorization triplet and evaluates it before the SDK executes the operation.
 
-### Data Provenance
-
-The runtime tracks data lineage throughout execution:
-
-1. Each call site's provenance is computed by merging its predecessors' provenance
-2. Tool calls that read files add those file paths to their provenance
-3. When data flows from call site A to call site B, B inherits A's provenance
-4. Policies with `with_provenance` resource patterns check whether the data's lineage includes sensitive files
-
-This enables reactive policies: even if the agent reads a sensitive file through an unrestricted call, downstream calls with provenance-based policies will block the tainted data.
-
 ## Example Policies
-
-### Block reading sensitive files
-
-```json
-{
-  "id": "forbid-read-sensitive-files",
-  "effect": "forbid",
-  "principal": { "type": "node_type", "node_type": "tool" },
-  "action": { "type": "read_file" },
-  "resource": {
-    "type": "file",
-    "patterns": [
-      "*.env", "**/*.env", "**/.env",
-      "**/.aws/credentials", "**/.ssh/*",
-      "/etc/passwd", "/etc/shadow",
-      "**/secrets/**", "**/*.key", "**/*.pem"
-    ]
-  }
-}
-```
-
-### Block writing to system directories
-
-```json
-{
-  "id": "forbid-write-system-dirs",
-  "effect": "forbid",
-  "principal": { "type": "any" },
-  "action": { "type": "write_file" },
-  "resource": {
-    "type": "file",
-    "patterns": ["/etc/**", "/usr/**", "/bin/**", "/sbin/**"]
-  }
-}
-```
 
 ### Block destructive tool commands
 
@@ -219,14 +173,38 @@ This enables reactive policies: even if the agent reads a sensitive file through
 }
 ```
 
+### Restrict agents to read-only operations
+
+```json
+{
+  "id": "forbid-agent-writes",
+  "effect": "forbid",
+  "principal": { "type": "node_type", "node_type": "agent" },
+  "action": { "type": "write_file" },
+  "resource": { "type": "any" }
+}
+```
+
+### Permit only specific call sites
+
+```json
+{
+  "id": "permit-trusted-tool",
+  "effect": "permit",
+  "principal": { "type": "node_id", "node_id": 0 },
+  "action": { "type": "any" },
+  "resource": { "type": "any" }
+}
+```
+
 ## Debugging
 
 Policy checks emit log lines to stderr:
 
 ```
 [Policy DEBUG] Session created with request_permission: true
-[Policy DEBUG] Permission handler invoked — kind='read', resource='secrets/.env'
-[Policy DENIED] forbid-read-sensitive-files - Cedar policy forbids this action
+[Policy DEBUG] Permission handler invoked — kind='execute_tool', node_id=3
+[Policy DENIED] forbid-destructive-tools - Cedar policy forbids this action
 ```
 
 Use `audit` mode during development to see what would be denied without terminating:
@@ -249,38 +227,15 @@ let validator = CedarValidator::new(spec)?;
 // Build an authorization triplet
 let triplet = AuthTriplet::new(
     Principal::new(1, "tool"),
-    Action::ReadFile { command: "Read".to_string() },
-    Resource::File {
-        path_pattern: "secrets/.env".to_string(),
-        access_type: FileAccessType::Read,
-    },
+    Action::ExecuteTool { description: "rm -rf /tmp".to_string() },
+    Resource::NodeOutput { node_id: 1 },
 );
 
 // Validate
-let lineage = DataLineage::new();
-match validator.validate_request(&triplet, &lineage) {
+match validator.validate_request(&triplet) {
     Ok(()) => println!("Allowed"),
     Err((policy_id, reason)) => println!("Denied by {}: {}", policy_id, reason),
 }
-```
-
-### Provenance Tracking
-
-```rust
-let mut lineage = DataLineage::new();
-
-// Call site 0: clean user input
-lineage.set_node_provenance(0, Provenance::from_node(0));
-
-// Call site 1: reads a sensitive file
-let mut prov = Provenance::from_node(1);
-prov.source_files.insert("secrets/.env".to_string());
-lineage.set_node_provenance(1, prov);
-
-// Call site 2: inherits taint from call site 1
-lineage.compute_node_provenance(2, &[1]);
-
-// Now policies with `with_provenance` patterns will match call site 2's data
 ```
 
 ### Attaching to Runtime
