@@ -48,7 +48,7 @@ HADL is a runtime for executing agentic programs, built on the Copilot SDK. Prog
 2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), `syn`-based parsing, `Display`/`ToTokens` impls
 3. **`typecheck`** — Bidirectional type checker: `infer`/`check`/`subtype`/`check_program`
 4. **`parser`** — Proc-macro crate exporting the `hadl!` macro (parse → typecheck → AST codegen)
-5. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets, data lineage
+5. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets evaluated via Cedar policies
 6. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper
 7. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
 8. **`cli`** — `hadl` binary combining runtime + dashboard + policy
