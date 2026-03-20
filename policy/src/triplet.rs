@@ -1,7 +1,6 @@
 //! Authorization triplet types.
 //!
-//! Triplets are "dumb" authorization facts: (Principal, Action, Resource).
-//! Data provenance is tracked separately via DataLineage and queried by policies.
+//! Triplets are authorization facts: (Principal, Action, Resource).
 
 use serde::{Deserialize, Serialize};
 
@@ -46,34 +45,13 @@ pub enum Action {
 }
 
 /// The resource (what is being acted upon).
-/// Note: Provenance is NOT stored here - it's queried separately via DataLineage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Resource {
-    /// A binding between nodes
-    Binding {
-        name: String,
-        from_node: usize,
-        to_node: usize,
-    },
-    /// A file being accessed
-    File {
-        /// File path pattern (may contain variables like $PATH)
-        path_pattern: String,
-        /// Whether this is a read or write
-        access_type: FileAccessType,
-    },
-    /// Node output (for policies checking what a node produces)
+    /// Output of a call site (for policies checking what a node produces)
     NodeOutput {
         node_id: usize,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FileAccessType {
-    Read,
-    Write,
 }
 
 /// Complete authorization triplet: (Principal, Action, Resource)

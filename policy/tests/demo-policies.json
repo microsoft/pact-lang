@@ -10,33 +10,6 @@
       "resource": { "type": "any" }
     },
     {
-      "id": "forbid-read-sensitive-files",
-      "description": "Prevent reading sensitive files directly",
-      "effect": "forbid",
-      "principal": { "type": "node_type", "node_type": "tool" },
-      "action": { "type": "read_file" },
-      "resource": {
-        "type": "file",
-        "patterns": [
-          "*.env", "**/*.env", "**/.env", ".env.*", "**/.env.*",
-          "**/.aws/credentials", "**/.ssh/*",
-          "/etc/passwd", "/etc/shadow", "**/secrets/**",
-          "**/*secret*", "**/*password*", "**/id_rsa*", "**/*.key", "**/*.pem"
-        ]
-      }
-    },
-    {
-      "id": "forbid-write-to-system-dirs",
-      "description": "Prevent writing to system directories",
-      "effect": "forbid",
-      "principal": { "type": "any" },
-      "action": { "type": "write_file" },
-      "resource": {
-        "type": "file",
-        "patterns": ["/etc/**", "/usr/**", "/bin/**", "/sbin/**", "/System/**"]
-      }
-    },
-    {
       "id": "forbid-tool-destructive-commands",
       "description": "Prevent destructive tool commands",
       "effect": "forbid",

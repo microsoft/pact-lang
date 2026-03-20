@@ -5,13 +5,11 @@
 //! before allowing tool execution, using the Cedar policy engine.
 
 mod triplet;
-mod provenance;
 mod policy_spec;
 mod validator;
 mod cedar;
 
-pub use triplet::{Principal, Action, Resource, AuthTriplet, FileAccessType};
-pub use provenance::{Provenance, DataLineage};
+pub use triplet::{Principal, Action, Resource, AuthTriplet};
 pub use policy_spec::{
     PolicySpec, Policy, Effect, PrincipalPattern, ActionPattern,
     ResourcePattern, Condition, EnforcementConfig, EnforcementMode,

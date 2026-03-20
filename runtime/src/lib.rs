@@ -14,7 +14,7 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-use policy::{AuthTriplet, CedarValidator, DataLineage, Principal, Action, Resource};
+use policy::{AuthTriplet, CedarValidator, Principal, Action, Resource};
 use syntax::*;
 use types::{RuntimeError, RuntimeEvent, Value};
 
@@ -319,8 +319,7 @@ impl<I: InputProvider> Interpreter<I> {
                 )
             };
             let triplet = AuthTriplet::new(principal, action, resource);
-            let lineage = DataLineage::default();
-            validator.validate_request(&triplet, &lineage)
+            validator.validate_request(&triplet)
                 .map_err(|(policy_id, reason)| {
                     let msg = format!("denied by policy {policy_id}: {reason}");
                     self.emit(RuntimeEvent::Error(msg.clone()));

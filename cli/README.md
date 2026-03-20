@@ -4,7 +4,7 @@ Command-line interface for running HADL programs.
 
 ## Overview
 
-This crate provides the `hadl` binary with subcommands for running HADL graphs in TUI or headless mode.
+This crate provides the `hadl` binary for running HADL programs in headless or interactive TUI mode. It reads `.hadl` source files, parses them via `syn::parse_str`, and executes them through the AST interpreter.
 
 ## Installation
 
@@ -15,15 +15,26 @@ cargo install --path cli
 ## Usage
 
 ```
-hadl <COMMAND>
-
-Commands:
-  tui   Run with interactive TUI dashboard
-  run   Run without TUI (headless mode)
-  help  Print this message or the help of the given subcommand(s)
+hadl <PROGRAM> [OPTIONS]
 ```
 
-### `hadl tui`
+**Arguments:**
+- `<PROGRAM>` — Path to a HADL source file (`.hadl`)
+
+**Options:**
+- `--tui` — Run with interactive TUI dashboard
+- `--policy <FILE>` — Path to a Cedar policy file (JSON) for runtime permission enforcement
+- `--copilot` — Connect to GitHub Copilot SDK for real tool/agent calls
+
+### Headless mode (default)
+
+Runs the program with stdin for user prompts and prints the final result as JSON to stdout.
+
+```bash
+hadl program.hadl
+```
+
+### TUI mode
 
 Launches the full interactive TUI dashboard with:
 - Graph visualization (force-directed ASCII layout)
@@ -31,116 +42,53 @@ Launches the full interactive TUI dashboard with:
 - Interactive input prompts
 
 ```bash
-# Run with the example graph
-hadl tui examples/schema.json
-
-# With JSON logging
-hadl tui examples/schema.json -l session.json
+hadl program.hadl --tui
 ```
 
-**Arguments:**
-- `<GRAPH>` — Graph file (JSON)
-
-**Options:**
-- `-l, --log <FILE>` — JSON log file for session recording
-
-**Keyboard:**
+**Keyboard controls (TUI):**
 - Type to enter input when prompted
 - `Enter` to submit input
 - `Backspace` to delete
 - `q` to quit (when not in input mode)
 - `Ctrl+C` or `Esc` to exit
 
-### `hadl run`
+### Copilot SDK
 
-Runs the graph in headless mode (no TUI).
-
-```bash
-# Interactive stdin prompts
-hadl run examples/schema.json
-
-# With transcript file (automated input)
-hadl run examples/schema.json -i transcript.txt
-
-# With JSON logging
-hadl run examples/schema.json -l session.json
-
-# Combined: transcript input with logging
-hadl run examples/schema.json -i transcript.txt -l session.json
-```
-
-**Arguments:**
-- `<GRAPH>` — Graph file (JSON)
-
-**Options:**
-- `-i, --input <FILE>` — Transcript file with newline-separated user inputs
-- `-l, --log <FILE>` — JSON log file for session recording
-
-## Transcript Format
-
-A transcript file contains one input per line, consumed in order:
-
-```
-my first input
-yes
-some other response
-```
-
-## Log File Format
-
-The log file is a JSON array of entries with state tracking:
-
-```json
-[
-  { "id": 0, "type": "user", "msg": "my first input" },
-  { "id": 1, "type": "thought", "msg": "Let me think about this..." },
-  { "id": 1, "type": "agent", "msg": "Here's my response" },
-  { "id": null, "type": "error", "msg": "Something went wrong" }
-]
-```
-
-**Fields:**
-- `id` — State number that produced this message (null for errors without state context)
-- `type` — Entry type
-- `msg` — Message content
-
-**Entry types:**
-- `user` — User's response/input
-- `thought` — Train-of-thought reasoning from Copilot SDK
-- `agent` — Agent response or tool output
-- `error` — Error message
-
-## Input Providers
-
-The CLI implements these input providers:
-
-| Provider | Used By | Description |
-|----------|---------|-------------|
-| `TuiInputProvider` | `hadl tui` | Channel-based input from TUI |
-| `StdinInput` | `hadl run` | Simple stdin prompts |
-| `TranscriptInputProvider` | `hadl run -i` | Reads from file |
-
-## Example Session
+Pass `--copilot` to connect to the GitHub Copilot SDK for real tool and agent calls. In TUI mode, streaming reasoning events are forwarded to the dashboard.
 
 ```bash
-# Run with TUI and log the session
-$ hadl tui examples/schema.json -l session.json
-
-# Run headless with manual input
-$ hadl run examples/schema.json
-[Started]
-[Node 0]
-What data schema are we building today?
-> A user profile with name and email
-[Node 1]
-[Tool] Create a schema for the user's data structure
-[Thought] ...
-[Result] {"type": "object", ...}
-
-# Run with pre-recorded inputs and logging
-$ echo -e "user profile\nyes" > inputs.txt
-$ hadl run examples/schema.json -i inputs.txt -l session.json
+hadl program.hadl --copilot
+hadl program.hadl --tui --copilot
 ```
+
+### Cedar policy enforcement
+
+Pass `--policy` with a Cedar policy JSON file to enforce runtime permissions on node actions.
+
+```bash
+hadl program.hadl --policy permissions-policy.json
+```
+
+### Combined flags
+
+All flags can be combined freely:
+
+```bash
+hadl program.hadl --tui --copilot --policy permissions-policy.json
+```
+
+## How it works
+
+1. The HADL source file is read as a string.
+2. `syn::parse_str::<syntax::Program>()` parses it into an AST.
+3. If `--policy` is provided, the Cedar policy JSON is loaded and a `CedarValidator` is created.
+4. An `InterpreterContext` is assembled with:
+   - An input provider (`StdinInput` in headless mode, `TuiInput` in TUI mode)
+   - An optional `CopilotClient` (when `--copilot` is set)
+   - An optional `PolicyValidator` (when `--policy` is set)
+   - An optional event channel (when `--tui` is set, for streaming events to the dashboard)
+5. The `Interpreter` runs the program asynchronously.
+6. In headless mode the result is printed as pretty-printed JSON. In TUI mode the dashboard displays events in real time.
 
 ## Testing
 

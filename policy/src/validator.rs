@@ -1,10 +1,9 @@
 //! Policy validator - matches triplets against policies to detect violations.
 
-use crate::provenance::DataLineage;
 use crate::policy_spec::{
     ActionPattern, Condition, Effect, Policy, PolicySpec, PrincipalPattern, ResourcePattern,
 };
-use crate::triplet::{Action, AuthTriplet, Principal, Resource};
+use crate::triplet::{Action, AuthTriplet, Principal};
 use glob::Pattern;
 
 /// Result of policy validation
@@ -47,10 +46,9 @@ impl PolicyValidator {
     pub fn validate_request(
         &self,
         triplet: &AuthTriplet,
-        lineage: &DataLineage,
     ) -> Result<(), Violation> {
         for policy in &self.spec.policies {
-            let decision = self.evaluate_policy(triplet, lineage, policy);
+            let decision = self.evaluate_policy(triplet, policy);
             if let Decision::Forbid { policy_id, reason } = decision {
                 return Err(Violation {
                     policy_id,
@@ -66,30 +64,24 @@ impl PolicyValidator {
     fn evaluate_policy(
         &self,
         triplet: &AuthTriplet,
-        lineage: &DataLineage,
         policy: &Policy,
     ) -> Decision {
-        // Check if principal matches
         if !self.matches_principal(&triplet.principal, &policy.principal) {
             return Decision::NoMatch;
         }
 
-        // Check if action matches
         if !self.matches_action(&triplet.action, &policy.action) {
             return Decision::NoMatch;
         }
 
-        // Check if resource matches (may query lineage)
-        if !self.matches_resource(&triplet.resource, &policy.resource, lineage, triplet) {
+        if !self.matches_resource(&policy.resource) {
             return Decision::NoMatch;
         }
 
-        // Check conditions
-        if !self.evaluate_conditions(&policy.conditions, triplet, lineage) {
+        if !self.evaluate_conditions(&policy.conditions, triplet) {
             return Decision::NoMatch;
         }
 
-        // All patterns matched - apply policy effect
         match policy.effect {
             Effect::Permit => Decision::Permit,
             Effect::Forbid => Decision::Forbid {
@@ -132,80 +124,14 @@ impl PolicyValidator {
         }
     }
 
-    /// Check if resource matches pattern (may query lineage for provenance)
-    fn matches_resource(
-        &self,
-        resource: &Resource,
-        pattern: &ResourcePattern,
-        lineage: &DataLineage,
-        triplet: &AuthTriplet,
-    ) -> bool {
+    /// Check if resource matches pattern
+    fn matches_resource(&self, pattern: &ResourcePattern) -> bool {
         match pattern {
             ResourcePattern::Any => true,
-            ResourcePattern::File { patterns } => match resource {
-                Resource::File { path_pattern, .. } => {
-                    // Check if the file path matches any of the glob patterns
-                    self.matches_file_patterns(path_pattern, patterns)
-                }
-                _ => false,
-            },
-            ResourcePattern::Binding { name } => match resource {
-                Resource::Binding { name: binding_name, .. } => {
-                    if let Some(pattern_name) = name {
-                        binding_name == pattern_name
-                    } else {
-                        true // Any binding
-                    }
-                }
-                _ => false,
-            },
-            ResourcePattern::WithProvenance { file_patterns } => {
-                // Query lineage to check if data came from matching files
-                self.matches_provenance(resource, file_patterns, lineage, triplet)
-            }
             ResourcePattern::AnyOf { patterns } => patterns
                 .iter()
-                .any(|p| self.matches_resource(resource, p, lineage, triplet)),
+                .any(|p| self.matches_resource(p)),
         }
-    }
-
-    /// Check if a file path matches any glob pattern
-    fn matches_file_patterns(&self, path: &str, patterns: &[String]) -> bool {
-        patterns.iter().any(|pattern_str| {
-            if let Ok(pattern) = Pattern::new(pattern_str) {
-                pattern.matches(path)
-            } else {
-                false
-            }
-        })
-    }
-
-    /// Check if resource's provenance includes files matching patterns
-    fn matches_provenance(
-        &self,
-        resource: &Resource,
-        file_patterns: &[String],
-        lineage: &DataLineage,
-        _triplet: &AuthTriplet,
-    ) -> bool {
-        // Get the node that produced this resource
-        let source_node = match resource {
-            Resource::Binding { from_node, .. } => *from_node,
-            Resource::NodeOutput { node_id } => *node_id,
-            Resource::File { .. } => return false, // Files don't have provenance tracking
-        };
-
-        // Query lineage for source files
-        if let Some(provenance) = lineage.get_node_provenance(source_node) {
-            // Check if any source file matches the patterns
-            for source_file in &provenance.source_files {
-                if self.matches_file_patterns(source_file, file_patterns) {
-                    return true;
-                }
-            }
-        }
-
-        false
     }
 
     /// Evaluate condition expressions
@@ -213,17 +139,14 @@ impl PolicyValidator {
         &self,
         conditions: &[Condition],
         triplet: &AuthTriplet,
-        lineage: &DataLineage,
     ) -> bool {
-        // Empty conditions = always true
         if conditions.is_empty() {
             return true;
         }
 
-        // All conditions must be true (implicit AND)
         conditions
             .iter()
-            .all(|cond| self.evaluate_condition(cond, triplet, lineage))
+            .all(|cond| self.evaluate_condition(cond, triplet))
     }
 
     /// Evaluate a single condition
@@ -231,17 +154,14 @@ impl PolicyValidator {
         &self,
         condition: &Condition,
         triplet: &AuthTriplet,
-        lineage: &DataLineage,
     ) -> bool {
         match condition {
             Condition::FileMatches { pattern } => {
-                // Check if the action involves a command matching the pattern
                 match &triplet.action {
                     Action::ReadFile { command } | Action::WriteFile { command } => {
                         if let Ok(glob_pattern) = Pattern::new(pattern) {
                             glob_pattern.matches(command)
                         } else {
-                            // Fallback to substring match if not a valid glob
                             command.contains(pattern)
                         }
                     }
@@ -255,27 +175,14 @@ impl PolicyValidator {
                     _ => false,
                 }
             }
-            Condition::ProvenanceIncludes { patterns } => {
-                self.matches_provenance(&triplet.resource, patterns, lineage, triplet)
-            }
-            Condition::BindingNameMatches { pattern } => match &triplet.resource {
-                Resource::Binding { name, .. } => {
-                    if let Ok(glob_pattern) = Pattern::new(pattern) {
-                        glob_pattern.matches(name)
-                    } else {
-                        name.contains(pattern)
-                    }
-                }
-                _ => false,
-            },
             Condition::And { conditions } => conditions
                 .iter()
-                .all(|c| self.evaluate_condition(c, triplet, lineage)),
+                .all(|c| self.evaluate_condition(c, triplet)),
             Condition::Or { conditions } => conditions
                 .iter()
-                .any(|c| self.evaluate_condition(c, triplet, lineage)),
+                .any(|c| self.evaluate_condition(c, triplet)),
             Condition::Not { condition } => {
-                !self.evaluate_condition(condition, triplet, lineage)
+                !self.evaluate_condition(condition, triplet)
             }
         }
     }

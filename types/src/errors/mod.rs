@@ -60,12 +60,6 @@ pub enum ValidationError {
 /// Errors that can occur during HADL runtime execution.
 #[derive(Debug, Error)]
 pub enum RuntimeError {
-    #[error("Graph has no start node")]
-    NoStartNode,
-
-    #[error("Invalid node index")]
-    InvalidNode,
-
     #[error("Schema conversion error: {0}")]
     SchemaConversion(String),
 
@@ -80,12 +74,6 @@ pub enum RuntimeError {
 
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
-
-    #[error("Plugin not found: {0}")]
-    PluginNotFound(String),
-
-    #[error("Plugin error ({0}): {1}")]
-    Plugin(String, String),
 
     #[error("Policy violation: {0}")]
     PolicyViolation(String),

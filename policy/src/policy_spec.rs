@@ -116,24 +116,6 @@ pub enum ResourcePattern {
     /// Match any resource
     Any,
     
-    /// Match file paths (supports glob patterns)
-    File {
-        /// Glob patterns to match
-        patterns: Vec<String>,
-    },
-    
-    /// Match bindings by name
-    Binding {
-        #[serde(default)]
-        name: Option<String>,
-    },
-    
-    /// Match resources with specific provenance
-    WithProvenance {
-        /// Must have files from these patterns in provenance
-        file_patterns: Vec<String>,
-    },
-    
     /// Match any of multiple patterns
     AnyOf {
         patterns: Vec<ResourcePattern>,
@@ -144,18 +126,8 @@ pub enum ResourcePattern {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Condition {
-    /// Check if file path matches pattern
+    /// Check if action description/command matches pattern
     FileMatches {
-        pattern: String,
-    },
-    
-    /// Check if provenance includes specific files
-    ProvenanceIncludes {
-        patterns: Vec<String>,
-    },
-    
-    /// Check if binding name matches
-    BindingNameMatches {
         pattern: String,
     },
     
