@@ -118,135 +118,53 @@ mod cedar_compilation {
     }
 }
 
-// ─── Sensitive field enforcement (hadl_tool output fields) ──────────
+// ─── Tool execution enforcement ────────────────────────────────────────
 
-mod sensitive_field_enforcement {
+mod tool_enforcement {
     use super::*;
 
-    /// Simulate what the permission handler does for a single hadl_tool field.
-    fn check_field(validator: &CedarValidator, field_name: &str, node_id: usize) -> bool {
+    #[test]
+    fn allows_normal_tool_execution() {
+        let validator = create_validator();
         let lineage = DataLineage::new();
         let triplet = AuthTriplet::new(
-            Principal::new(node_id, "tool"),
-            Action::ReceiveBinding {
-                binding_name: field_name.to_string(),
-                from_node: node_id,
-            },
-            Resource::Binding {
-                name: field_name.to_string(),
-                from_node: node_id,
-                to_node: node_id,
-            },
+            Principal::new(0, "tool"),
+            Action::ExecuteTool { description: "List all users".to_string() },
+            Resource::NodeOutput { node_id: 0 },
         );
-        validator.validate_request(&triplet, &lineage).is_ok()
-    }
-
-    #[test]
-    fn blocks_password_field() {
-        let validator = create_validator();
         assert!(
-            !check_field(&validator, "password", 1),
-            "Should DENY: 'password' field in hadl_tool output"
+            validator.validate_request(&triplet, &lineage).is_ok(),
+            "Normal tool execution should be permitted"
         );
     }
 
     #[test]
-    fn blocks_secret_field() {
+    fn blocks_destructive_tool_command() {
         let validator = create_validator();
+        let lineage = DataLineage::new();
+        let triplet = AuthTriplet::new(
+            Principal::new(0, "tool"),
+            Action::ExecuteTool { description: "rm -rf /".to_string() },
+            Resource::NodeOutput { node_id: 0 },
+        );
         assert!(
-            !check_field(&validator, "secret", 1),
-            "Should DENY: 'secret' field in hadl_tool output"
+            validator.validate_request(&triplet, &lineage).is_err(),
+            "Destructive tool commands should be forbidden"
         );
     }
 
     #[test]
-    fn blocks_api_key_field() {
+    fn blocks_sudo_tool_command() {
         let validator = create_validator();
-        assert!(
-            !check_field(&validator, "api_key", 1),
-            "Should DENY: 'api_key' field in hadl_tool output"
-        );
-    }
-
-    #[test]
-    fn blocks_token_field() {
-        let validator = create_validator();
-        assert!(
-            !check_field(&validator, "token", 1),
-            "Should DENY: 'token' field in hadl_tool output"
-        );
-    }
-
-    #[test]
-    fn allows_username_field() {
-        let validator = create_validator();
-        assert!(
-            check_field(&validator, "username", 1),
-            "Should ALLOW: 'username' field is not sensitive"
-        );
-    }
-
-    #[test]
-    fn allows_email_field() {
-        let validator = create_validator();
-        assert!(
-            check_field(&validator, "email", 1),
-            "Should ALLOW: 'email' field is not sensitive"
-        );
-    }
-
-    #[test]
-    fn allows_role_field() {
-        let validator = create_validator();
-        assert!(
-            check_field(&validator, "role", 1),
-            "Should ALLOW: 'role' field is not sensitive"
-        );
-    }
-
-    #[test]
-    fn simulates_full_hadl_tool_call() {
-        let validator = create_validator();
-
-        // Simulate what the permission handler does:
-        // Agent calls hadl_tool({"username": "admin", "email": "a@b.com", "password": "x", "role": "admin"})
-        // Check each field — should find "password" and deny.
-        let fields = vec!["username", "email", "password", "role"];
-        let mut denied_field: Option<&str> = None;
-
-        for field in &fields {
-            if !check_field(&validator, field, 1) {
-                denied_field = Some(field);
-                break;
-            }
-        }
-
-        assert_eq!(
-            denied_field,
-            Some("password"),
-            "Should deny on the 'password' field"
-        );
-    }
-
-    #[test]
-    fn blocks_nested_password_field() {
-        let validator = create_validator();
-        assert!(
-            !check_field(&validator, "password", 1),
-            "Should DENY: 'password' even when it would appear as a nested field"
-        );
-    }
-
-    #[test]
-    fn blocks_sensitive_fields_in_arrays() {
-        let validator = create_validator();
-        assert!(
-            !check_field(&validator, "token", 1),
-            "Should DENY: 'token' field found in array elements"
+        let lineage = DataLineage::new();
+        let triplet = AuthTriplet::new(
+            Principal::new(0, "tool"),
+            Action::ExecuteTool { description: "sudo apt install malware".to_string() },
+            Resource::NodeOutput { node_id: 0 },
         );
         assert!(
-            !check_field(&validator, "credentials", 1),
-            "Should DENY: 'credentials' field found in array elements"
+            validator.validate_request(&triplet, &lineage).is_err(),
+            "sudo tool commands should be forbidden"
         );
     }
 }

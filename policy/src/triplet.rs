@@ -8,12 +8,10 @@ use serde::{Deserialize, Serialize};
 /// The principal (who) in an authorization request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Principal {
-    /// Node ID in the workflow
+    /// Call-site ID in the workflow
     pub node_id: usize,
-    /// Node type (user, tool, plugin)
+    /// Node type (e.g. "user", "tool", "agent")
     pub node_type: String,
-    /// For plugins, the specific plugin type
-    pub plugin_type: Option<String>,
 }
 
 impl Principal {
@@ -21,13 +19,7 @@ impl Principal {
         Self {
             node_id,
             node_type: node_type.into(),
-            plugin_type: None,
         }
-    }
-
-    pub fn with_plugin_type(mut self, plugin_type: impl Into<String>) -> Self {
-        self.plugin_type = Some(plugin_type.into());
-        self
     }
 }
 
@@ -35,22 +27,16 @@ impl Principal {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    /// Receiving data through a binding
-    ReceiveBinding {
-        binding_name: String,
-        from_node: usize,
+    /// Executing an LLM tool call
+    ExecuteTool {
+        description: String,
     },
-    /// Reading a file (for plugin nodes)
+    /// Reading a file via the Copilot SDK
     ReadFile {
         command: String,
     },
-    /// Writing a file (for plugin nodes)
+    /// Writing a file via the Copilot SDK
     WriteFile {
-        command: String,
-    },
-    /// Executing a plugin command
-    ExecutePlugin {
-        plugin_type: String,
         command: String,
     },
     /// Calling an LLM agent

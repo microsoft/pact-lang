@@ -118,19 +118,12 @@ impl CedarValidator {
                 when_conditions
                     .push(format!("  principal.node_type == \"{}\"", node_type));
             }
-            PrincipalPattern::PluginType { plugin_type } => {
-                when_conditions
-                    .push(format!("  principal.plugin_type == \"{}\"", plugin_type));
-            }
             PrincipalPattern::AnyOf { patterns } => {
                 let checks: Vec<String> = patterns
                     .iter()
                     .filter_map(|p| match p {
                         PrincipalPattern::NodeType { node_type } => {
                             Some(format!("principal.node_type == \"{}\"", node_type))
-                        }
-                        PrincipalPattern::PluginType { plugin_type } => {
-                            Some(format!("principal.plugin_type == \"{}\"", plugin_type))
                         }
                         PrincipalPattern::NodeId { node_id } => Some(format!(
                             "principal == HADL::Node::\"node_{}\"",
@@ -157,14 +150,11 @@ impl CedarValidator {
                     ActionPattern::WriteFile => {
                         Some("action == HADL::Action::\"WriteFile\"".to_string())
                     }
-                    ActionPattern::ReceiveBinding { .. } => {
-                        Some("action == HADL::Action::\"ReceiveBinding\"".to_string())
-                    }
                     ActionPattern::InvokeAgent => {
                         Some("action == HADL::Action::\"InvokeAgent\"".to_string())
                     }
-                    ActionPattern::ExecutePlugin { .. } => {
-                        Some("action == HADL::Action::\"ExecutePlugin\"".to_string())
+                    ActionPattern::ExecuteTool => {
+                        Some("action == HADL::Action::\"ExecuteTool\"".to_string())
                     }
                     ActionPattern::ActionType { action } => {
                         Some(format!("action == HADL::Action::\"{}\"", action))
@@ -277,9 +267,7 @@ impl CedarValidator {
     fn principal_to_cedar(pattern: &PrincipalPattern) -> String {
         match pattern {
             PrincipalPattern::Any => "".to_string(),
-            PrincipalPattern::NodeType { .. } | PrincipalPattern::PluginType { .. } => {
-                "is HADL::Node".to_string()
-            }
+            PrincipalPattern::NodeType { .. } => "is HADL::Node".to_string(),
             PrincipalPattern::NodeId { node_id } => {
                 format!("== HADL::Node::\"node_{}\"", node_id)
             }
@@ -292,13 +280,8 @@ impl CedarValidator {
             ActionPattern::Any => "".to_string(),
             ActionPattern::ReadFile => "== HADL::Action::\"ReadFile\"".to_string(),
             ActionPattern::WriteFile => "== HADL::Action::\"WriteFile\"".to_string(),
-            ActionPattern::ReceiveBinding { .. } => {
-                "== HADL::Action::\"ReceiveBinding\"".to_string()
-            }
             ActionPattern::InvokeAgent => "== HADL::Action::\"InvokeAgent\"".to_string(),
-            ActionPattern::ExecutePlugin { .. } => {
-                "== HADL::Action::\"ExecutePlugin\"".to_string()
-            }
+            ActionPattern::ExecuteTool => "== HADL::Action::\"ExecuteTool\"".to_string(),
             ActionPattern::ActionType { action } => {
                 format!("== HADL::Action::\"{}\"", action)
             }
@@ -333,13 +316,10 @@ impl CedarValidator {
             .map(|p| p.source_files.iter().cloned().collect())
             .unwrap_or_default();
 
-        let mut principal_attrs = serde_json::json!({
+        let principal_attrs = serde_json::json!({
             "node_type": triplet.principal.node_type,
             "provenance_files": provenance_files,
         });
-        if let Some(ref plugin_type) = triplet.principal.plugin_type {
-            principal_attrs["plugin_type"] = serde_json::Value::String(plugin_type.clone());
-        }
 
         entities_json.push(serde_json::json!({
             "uid": { "type": "HADL::Node", "id": format!("node_{}", node_id) },
@@ -409,8 +389,8 @@ impl CedarValidator {
             Resource::NodeOutput { node_id } => {
                 let mut attrs = serde_json::json!({ "node_id": node_id });
 
-                if let Action::ExecutePlugin { command, .. } = &triplet.action {
-                    attrs["command"] = serde_json::Value::String(command.clone());
+                if let Action::ExecuteTool { description } = &triplet.action {
+                    attrs["command"] = serde_json::Value::String(description.clone());
                 }
 
                 // Pre-compute provenance matches
@@ -455,10 +435,9 @@ impl CedarValidator {
         .expect("Invalid principal UID");
 
         let action_name = match &triplet.action {
-            Action::ReceiveBinding { .. } => "ReceiveBinding",
+            Action::ExecuteTool { .. } => "ExecuteTool",
             Action::ReadFile { .. } => "ReadFile",
             Action::WriteFile { .. } => "WriteFile",
-            Action::ExecutePlugin { .. } => "ExecutePlugin",
             Action::InvokeAgent { .. } => "InvokeAgent",
         };
         let action = EntityUid::from_str(&format!("HADL::Action::\"{}\"", action_name))

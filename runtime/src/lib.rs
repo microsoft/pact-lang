@@ -314,10 +314,7 @@ impl<I: InputProvider> Interpreter<I> {
                 )
             } else {
                 (
-                    Action::ExecutePlugin {
-                        plugin_type: "copilot".to_string(),
-                        command: description.to_string(),
-                    },
+                    Action::ExecuteTool { description: description.to_string() },
                     Resource::NodeOutput { node_id: call_id },
                 )
             };

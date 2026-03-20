@@ -104,9 +104,6 @@ impl PolicyValidator {
         match pattern {
             PrincipalPattern::Any => true,
             PrincipalPattern::NodeType { node_type } => &principal.node_type == node_type,
-            PrincipalPattern::PluginType { plugin_type } => {
-                principal.plugin_type.as_ref() == Some(plugin_type)
-            }
             PrincipalPattern::NodeId { node_id } => principal.node_id == *node_id,
             PrincipalPattern::AnyOf { patterns } => patterns
                 .iter()
@@ -119,40 +116,16 @@ impl PolicyValidator {
         match pattern {
             ActionPattern::Any => true,
             ActionPattern::ActionType { action: action_type } => match (action, action_type.as_str()) {
-                (Action::ReceiveBinding { .. }, "receive_binding") => true,
                 (Action::ReadFile { .. }, "read_file") => true,
                 (Action::WriteFile { .. }, "write_file") => true,
-                (Action::ExecutePlugin { .. }, "execute_plugin") => true,
+                (Action::ExecuteTool { .. }, "execute_tool") => true,
                 (Action::InvokeAgent { .. }, "invoke_agent") => true,
                 _ => false,
             },
             ActionPattern::ReadFile => matches!(action, Action::ReadFile { .. }),
             ActionPattern::WriteFile => matches!(action, Action::WriteFile { .. }),
-            ActionPattern::ReceiveBinding { binding_name } => match action {
-                Action::ReceiveBinding {
-                    binding_name: name, ..
-                } => {
-                    if let Some(pattern_name) = binding_name {
-                        name == pattern_name
-                    } else {
-                        true // Any binding
-                    }
-                }
-                _ => false,
-            },
             ActionPattern::InvokeAgent => matches!(action, Action::InvokeAgent { .. }),
-            ActionPattern::ExecutePlugin { plugin_type } => match action {
-                Action::ExecutePlugin {
-                    plugin_type: pt, ..
-                } => {
-                    if let Some(pattern_type) = plugin_type {
-                        pt == pattern_type
-                    } else {
-                        true // Any plugin
-                    }
-                }
-                _ => false,
-            },
+            ActionPattern::ExecuteTool => matches!(action, Action::ExecuteTool { .. }),
             ActionPattern::AnyOf { patterns } => {
                 patterns.iter().any(|p| self.matches_action(action, p))
             }
@@ -272,11 +245,11 @@ impl PolicyValidator {
                             command.contains(pattern)
                         }
                     }
-                    Action::ExecutePlugin { command, .. } => {
+                    Action::ExecuteTool { description } => {
                         if let Ok(glob_pattern) = Pattern::new(pattern) {
-                            glob_pattern.matches(command)
+                            glob_pattern.matches(description)
                         } else {
-                            command.contains(pattern)
+                            description.contains(pattern)
                         }
                     }
                     _ => false,

@@ -65,12 +65,7 @@ pub enum PrincipalPattern {
     
     /// Match specific node type
     NodeType {
-        node_type: String,  // "user", "tool", "plugin"
-    },
-    
-    /// Match specific plugin type
-    PluginType {
-        plugin_type: String,  // "bash", "javascript"
+        node_type: String,  // "user", "tool", "agent"
     },
     
     /// Match specific node ID
@@ -93,7 +88,7 @@ pub enum ActionPattern {
     
     /// Match specific action type
     ActionType {
-        action: String,  // "read_file", "write_file", "receive_binding", "invoke_agent", "execute_plugin"
+        action: String,  // "read_file", "write_file", "invoke_agent", "execute_tool"
     },
     
     /// Match file read operations
@@ -102,20 +97,11 @@ pub enum ActionPattern {
     /// Match file write operations
     WriteFile,
     
-    /// Match binding receives
-    ReceiveBinding {
-        #[serde(default)]
-        binding_name: Option<String>,
-    },
-    
     /// Match agent invocations
     InvokeAgent,
     
-    /// Match plugin executions
-    ExecutePlugin {
-        #[serde(default)]
-        plugin_type: Option<String>,
-    },
+    /// Match tool executions
+    ExecuteTool,
     
     /// Match any of multiple patterns
     AnyOf {
