@@ -1,16 +1,16 @@
-# Policy - Runtime Authorization for HADL Workflows
+# Policy — Runtime Authorization for HADL Workflows
 
 Cedar-based runtime authorization and data provenance tracking for HADL agentic workflows.
 
 ## Overview
 
-The policy crate enforces security constraints on HADL workflows at runtime. Every action an AI agent takes — reading files, executing shell commands, receiving data bindings — is checked against Cedar policies before execution. If a policy forbids the action, the workflow is terminated immediately (in Strict mode).
+The policy crate enforces security constraints on HADL workflows at runtime. Every action an AI agent takes — reading files, writing files, executing tools, invoking agents — is checked against Cedar policies before execution. If a policy forbids the action, the workflow is terminated immediately (in Strict mode).
 
 The system is built on three pillars:
 
 1. **Authorization Triplets** — Every action is modeled as a `(Principal, Action, Resource)` tuple
 2. **Cedar Policy Engine** — Amazon's Cedar language evaluates permit/forbid decisions
-3. **Data Provenance** — Tracks which files contributed to each node's data, enabling lineage-based access control
+3. **Data Provenance** — Tracks which files contributed to each call site's data, enabling lineage-based access control
 
 ## Quick Start
 
@@ -48,36 +48,13 @@ The system is built on three pillars:
 }
 ```
 
-### 2. Assign policies to workflow nodes
+### 2. Run with policies
 
-Every Tool node must have a `policies` array:
-
-```json
-{
-  "id": 1,
-  "type": "tool",
-  "policies": ["forbid-read-sensitive-files"],
-  "description": "Analyze a file",
-  "inputs": [{ "name": "file_path", "schema": { "type": "string" } }],
-  "output": { "type": "string" }
-}
-```
-
-The `policies` array controls which policies are enforced for that node:
-
-| Value | Meaning |
-|-------|---------|
-| `[]` | No policies enforced — the agent runs unrestricted |
-| `["*"]` | All policies from the policy file are enforced |
-| `["id1", "id2"]` | Only the specified policy IDs are enforced |
-
-When specific IDs are listed, all `permit` policies (baseline) are always included alongside the requested `forbid` policies.
-
-### 3. Run with policies
+Policies are loaded globally via the `--policy` flag — they apply to every action in the program:
 
 ```bash
-cargo run -- run workflow.json --policy policies.json
-cargo run -- tui workflow.json --policy policies.json
+hadl program.hadl --policy policies.json
+hadl program.hadl --tui --policy policies.json
 ```
 
 ## Policy File Format
@@ -102,7 +79,7 @@ Each policy has:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `id` | string | Unique identifier (referenced in node `policies` arrays) |
+| `id` | string | Unique identifier |
 | `description` | string | Human-readable explanation |
 | `effect` | `"permit"` or `"forbid"` | Whether this policy allows or blocks |
 | `principal` | object | Who is performing the action |
@@ -114,10 +91,9 @@ Each policy has:
 
 | Type | Fields | Matches |
 |------|--------|---------|
-| `any` | — | Any node |
-| `node_type` | `node_type`: `"tool"`, `"user"`, `"plugin"` | Nodes of a specific type |
-| `plugin_type` | `plugin_type`: `"bash"`, `"javascript"` | Plugin nodes of a specific type |
-| `node_id` | `node_id`: integer | A specific node by ID |
+| `any` | — | Any call site |
+| `node_type` | `node_type`: `"tool"`, `"user"`, `"agent"` | Call sites of a specific type |
+| `node_id` | `node_id`: integer | A specific call site by ID |
 | `any_of` | `patterns`: array | Matches if any sub-pattern matches |
 
 ### Action Patterns
@@ -125,11 +101,11 @@ Each policy has:
 | Type | Description |
 |------|-------------|
 | `any` | Any action |
-| `read_file` | File read operations (Read, Glob, Grep, cat, head, etc.) |
-| `write_file` | File write operations (Write, Edit) |
-| `receive_binding` | Receiving a data binding from another node |
-| `execute_plugin` | Executing a plugin (optionally filtered by `plugin_type`) |
-| `invoke_agent` | Invoking an AI agent |
+| `action_type` | Custom action type matching (via `action` string field) |
+| `read_file` | File read operations via Copilot SDK |
+| `write_file` | File write operations via Copilot SDK |
+| `invoke_agent` | Invoking an LLM agent |
+| `execute_tool` | Executing an LLM tool call |
 | `any_of` | Matches if any sub-pattern matches |
 
 ### Resource Patterns
@@ -147,8 +123,8 @@ Conditions add boolean logic on top of the triplet matching:
 
 | Type | Fields | Description |
 |------|--------|-------------|
-| `binding_name_matches` | `pattern`: string | Binding name equals the pattern (e.g., `"password"`) |
 | `file_matches` | `pattern`: string | Command text contains the substring (e.g., `"rm -rf"`) |
+| `provenance_includes` | `patterns`: array | Data lineage includes files matching the patterns |
 | `or` | `conditions`: array | True if any sub-condition is true |
 | `and` | `conditions`: array | True if all sub-conditions are true |
 | `not` | `condition`: object | Negates a condition |
@@ -165,59 +141,29 @@ In `strict` mode with `fail_fast: true`, the runtime returns a `PolicyViolation`
 
 ## How It Works at Runtime
 
-The policy system enforces authorization at two layers during Tool node execution:
+The interpreter calls `check_policy()` before every tool or agent execution. Each call:
 
-### Layer 1: Permission Handler (built-in tools)
+1. Assigns a monotonic call-site ID to the action
+2. Builds a `Principal` from the call-site ID and type (e.g., `"tool"` or `"agent"`)
+3. Builds an `Action` — either `ExecuteTool` or `InvokeAgent` depending on the call type
+4. Constructs the full `(Principal, Action, Resource)` authorization triplet
+5. Evaluates the triplet against Cedar policies
+6. Returns approved or denied — a denial produces a `PolicyViolation` error
 
-When the AI agent calls built-in CLI tools (Read, Write, Bash), the Copilot SDK sends a permission request before execution. The runtime:
-
-1. Maps the request kind (`read`, `write`, `shell`) to an authorization triplet
-2. Evaluates the triplet against Cedar policies
-3. Returns approved or denied
-
-For shell commands, an additional check extracts file paths from commands like `cat .env` and validates them against file-read policies.
-
-### Layer 2: Tool Handler (custom tool output)
-
-When the AI agent calls the `hadl_tool` custom tool, the runtime:
-
-1. Recursively walks the full JSON argument tree
-2. Checks every field name at any nesting depth against `binding_name_matches` conditions
-3. Catches sensitive fields like `password`, `api_key`, `token` regardless of where they appear in the structure
+For file operations (Read, Write) routed through the Copilot SDK, the permission handler maps the request kind (`read`, `write`) to an authorization triplet and evaluates it before the SDK executes the operation.
 
 ### Data Provenance
 
 The runtime tracks data lineage throughout execution:
 
-1. Each node's provenance is computed by merging its predecessors' provenance
-2. Plugin nodes that read files add those file paths to their provenance
-3. When data flows from node A to node B, B inherits A's provenance
+1. Each call site's provenance is computed by merging its predecessors' provenance
+2. Tool calls that read files add those file paths to their provenance
+3. When data flows from call site A to call site B, B inherits A's provenance
 4. Policies with `with_provenance` resource patterns check whether the data's lineage includes sensitive files
 
-This enables reactive policies: even if the agent reads a sensitive file through an unrestricted node, downstream nodes with provenance-based policies will block the tainted data.
+This enables reactive policies: even if the agent reads a sensitive file through an unrestricted call, downstream calls with provenance-based policies will block the tainted data.
 
 ## Example Policies
-
-### Block sensitive field names in tool output
-
-```json
-{
-  "id": "forbid-sensitive-fields",
-  "effect": "forbid",
-  "principal": { "type": "node_type", "node_type": "tool" },
-  "action": { "type": "receive_binding" },
-  "resource": { "type": "any" },
-  "conditions": [{
-    "type": "or",
-    "conditions": [
-      { "type": "binding_name_matches", "pattern": "password" },
-      { "type": "binding_name_matches", "pattern": "secret" },
-      { "type": "binding_name_matches", "pattern": "api_key" },
-      { "type": "binding_name_matches", "pattern": "token" }
-    ]
-  }]
-}
-```
 
 ### Block reading sensitive files
 
@@ -239,41 +185,6 @@ This enables reactive policies: even if the agent reads a sensitive file through
 }
 ```
 
-### Block tainted data from reaching agents
-
-```json
-{
-  "id": "forbid-tainted-data",
-  "effect": "forbid",
-  "principal": { "type": "node_type", "node_type": "tool" },
-  "action": { "type": "receive_binding" },
-  "resource": {
-    "type": "with_provenance",
-    "file_patterns": ["*.env", "**/.aws/credentials", "**/secrets/**"]
-  }
-}
-```
-
-### Block destructive bash commands
-
-```json
-{
-  "id": "forbid-destructive-bash",
-  "effect": "forbid",
-  "principal": { "type": "plugin_type", "plugin_type": "bash" },
-  "action": { "type": "execute_plugin", "plugin_type": "bash" },
-  "resource": { "type": "any" },
-  "conditions": [{
-    "type": "or",
-    "conditions": [
-      { "type": "file_matches", "pattern": "rm -rf" },
-      { "type": "file_matches", "pattern": "sudo" },
-      { "type": "file_matches", "pattern": "mkfs" }
-    ]
-  }]
-}
-```
-
 ### Block writing to system directories
 
 ```json
@@ -289,13 +200,31 @@ This enables reactive policies: even if the agent reads a sensitive file through
 }
 ```
 
+### Block destructive tool commands
+
+```json
+{
+  "id": "forbid-destructive-tools",
+  "effect": "forbid",
+  "principal": { "type": "node_type", "node_type": "tool" },
+  "action": { "type": "execute_tool" },
+  "resource": { "type": "any" },
+  "conditions": [{
+    "type": "or",
+    "conditions": [
+      { "type": "file_matches", "pattern": "rm -rf" },
+      { "type": "file_matches", "pattern": "sudo" }
+    ]
+  }]
+}
+```
+
 ## Debugging
 
 Policy checks emit log lines to stderr:
 
 ```
 [Policy DEBUG] Session created with request_permission: true
-[Policy DEBUG] Node scoped to policies: ["forbid-read-sensitive-files"]
 [Policy DEBUG] Permission handler invoked — kind='read', resource='secrets/.env'
 [Policy DENIED] forbid-read-sensitive-files - Cedar policy forbids this action
 ```
@@ -316,9 +245,6 @@ let spec = PolicySpec::from_file("policies.json")?;
 
 // Create Cedar validator
 let validator = CedarValidator::new(spec)?;
-
-// Create a filtered validator for specific policy IDs
-let scoped = validator.filtered(&["forbid-read-sensitive-files".to_string()])?;
 
 // Build an authorization triplet
 let triplet = AuthTriplet::new(
@@ -343,27 +269,28 @@ match validator.validate_request(&triplet, &lineage) {
 ```rust
 let mut lineage = DataLineage::new();
 
-// Node 0: clean user input
+// Call site 0: clean user input
 lineage.set_node_provenance(0, Provenance::from_node(0));
 
-// Node 1: reads a sensitive file
+// Call site 1: reads a sensitive file
 let mut prov = Provenance::from_node(1);
 prov.source_files.insert("secrets/.env".to_string());
 lineage.set_node_provenance(1, prov);
 
-// Node 2: inherits taint from Node 1
+// Call site 2: inherits taint from call site 1
 lineage.compute_node_provenance(2, &[1]);
 
-// Now policies with `with_provenance` patterns will match Node 2's data
+// Now policies with `with_provenance` patterns will match call site 2's data
 ```
 
 ### Attaching to Runtime
 
 ```rust
-let validator = CedarValidator::new(spec)?;
-let lineage = DataLineage::new();
-
-let runtime = HadlRuntime::new(graph)
-    .with_plugins(plugin_manager)
-    .with_policy(validator, lineage, EnforcementMode::Strict);
+let ctx = InterpreterContext {
+    input_provider: Arc::new(StdinInput),
+    copilot_client: None,
+    policy_validator: Some(Arc::new(validator)),
+    event_tx: None,
+};
+let mut interp = Interpreter::new(ctx);
 ```
