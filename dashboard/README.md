@@ -1,156 +1,141 @@
 # dashboard
 
-TUI dashboard for visualizing HADL execution.
+Event-driven TUI dashboard for HADL runtime execution.
 
 ## Overview
 
-This crate provides a terminal user interface for visualizing HADL graph execution, displaying the graph structure, train-of-thought reasoning, and interactive prompts.
+This crate provides a terminal user interface for monitoring HADL program
+execution. It displays a scrolling log of runtime events (workflow transitions,
+tool calls, reasoning deltas, user prompts, etc.) and an interactive input area
+for responding to prompts.
 
 ## Public Exports
 
 ```rust
-pub struct HadlDashboard { ... }
 pub struct DashboardState { ... }
 pub struct LogEntry { ... }
-pub enum LogEntryType { ... }
 
-pub fn init_terminal() -> io::Result<Terminal<...>>;
-pub fn restore_terminal() -> io::Result<()>;
+pub fn render(state: &DashboardState, frame: &mut Frame);
+pub async fn run_tui(
+    event_rx: mpsc::UnboundedReceiver<RuntimeEvent>,
+    input_tx: mpsc::UnboundedSender<String>,
+) -> io::Result<()>;
 ```
 
 ## Types
 
 | Type | Description |
 |------|-------------|
-| `HadlDashboard` | Main dashboard component for TUI rendering |
-| `DashboardState` | Internal state (current node, log entries, input buffer) |
-| `LogEntry` | A styled log entry with type and content |
-| `LogEntryType` | Enum for styling (System, Node, Thought, Tool, Result, User, Error, Completed) |
+| `DashboardState` | Internal state: log entries, input buffer, scroll position, prompt, completion/error status |
+| `LogEntry` | A single log entry with a `category`, `message`, and ratatui `Style` |
 
 ## Functions
 
 | Function | Description |
 |----------|-------------|
-| `init_terminal()` | Initialize terminal for TUI mode (raw mode, alternate screen) |
-| `restore_terminal()` | Restore terminal to normal mode |
+| `render(state, frame)` | Render the dashboard layout (log panel + input panel) into a ratatui `Frame` |
+| `run_tui(event_rx, input_tx)` | Async entry point — runs the full TUI event loop, consuming `RuntimeEvent`s and forwarding user input |
 
-## HadlDashboard Methods
-
-```rust
-// Construction
-HadlDashboard::new() -> HadlDashboard
-HadlDashboard::default() -> HadlDashboard
-
-// Event handling
-dashboard.handle_event(RuntimeEvent)
-
-// Rendering
-dashboard.draw(&mut Frame, &HadlGraph)
-
-// Input management
-dashboard.get_input() -> &str
-dashboard.cursor_pos() -> usize
-dashboard.push_char(char)
-dashboard.pop_char()
-dashboard.delete_char()
-dashboard.clear_input()
-dashboard.take_input() -> String
-
-// Cursor movement
-dashboard.move_cursor_left()
-dashboard.move_cursor_right()
-dashboard.move_cursor_home()
-dashboard.move_cursor_end()
-
-// History navigation
-dashboard.history_up()
-dashboard.history_down()
-
-// State queries
-dashboard.needs_input() -> bool
-dashboard.is_completed() -> bool
-dashboard.state() -> &DashboardState
-```
-
-## DashboardState Fields
+## DashboardState
 
 ```rust
 pub struct DashboardState {
-    pub current_node: Option<NodeIndex>,
     pub log_entries: Vec<LogEntry>,
-    pub current_reasoning: String,
     pub prompt: Option<String>,
     pub input: String,
-    pub cursor_pos: usize,
-    pub history: Vec<String>,
-    pub history_index: Option<usize>,
-    pub history_draft: String,
-    pub scroll_offset: u16,
-    pub completed: bool,
     pub error: Option<String>,
+    pub finished: bool,
+    pub scroll: u16,
 }
+```
+
+### Methods
+
+```rust
+// Construction
+DashboardState::new() -> DashboardState
+
+// Event handling — dispatches a RuntimeEvent into the log
+state.handle_event(RuntimeEvent)
 ```
 
 ## TUI Layout
 
 ```
-┌─────────────────┬─────────────────┐
-│  Graph          │ Train-of-Thought│
-│  (force-directed│ (scrolling log) │
-│  layout, cyclic │                 │
-│  supported)     │                 │
-├─────────────────┴─────────────────┤
-│  Interactive Prompt (full width)  │
+┌───────────────────────────────────┐
+│  Log                              │
+│  (scrolling event log with        │
+│   colored category prefixes)      │
+│                                   │
+├───────────────────────────────────┤
+│  Input (prompt + user text)       │
 └───────────────────────────────────┘
 ```
 
+The layout is a two-row vertical split: the log panel fills all available
+height, and the input panel is a fixed 3-line bar at the bottom.
+
 ## Features
 
-- **Graph visualization** using ascii-petgraph with force-directed layout
-- **Current node highlighting** with color (yellow border/text)
-- **Streaming reasoning display** with auto-scroll
-- **Interactive input** with cursor support
+- **Scrolling event log** — every `RuntimeEvent` variant is rendered as a
+  styled line with a `[category]` prefix
+- **Streaming reasoning display** — `ReasoningDelta` / `AssistantDelta` events
+  appear in real time
+- **Interactive input** — when a `UserPrompt` event arrives, the input bar
+  shows the prompt and accepts text; Enter sends the response back via the
+  `input_tx` channel
+- **Keyboard controls** — Up/Down scroll the log, Backspace edits input,
+  `q` (when finished) or Ctrl-C quits
 
-## LogEntryType Colors
+## Log Entry Styles
 
-| Type | Color | Prefix |
-|------|-------|--------|
-| System | DarkGray | (none) |
-| Node | Cyan | `[Node]` |
-| Thought | DarkGray | `[Thought]` |
-| Tool | Blue | `[Tool]` |
-| Result | Green | `[Result]` |
-| User | Yellow | `[User]` |
-| Error | Red | `[Error]` |
-| Completed | Green | `[Done]` |
+| Category | Color | Modifier | Triggered by |
+|----------|-------|----------|--------------|
+| `system` | Green | — | `RuntimeEvent::Started` |
+| `workflow` | Cyan | — | `RuntimeEvent::WorkflowEntered` |
+| `eval` | DarkGray | — | `RuntimeEvent::ExprEvaluating` |
+| `user` | Yellow | — | `RuntimeEvent::UserPrompt` |
+| `input` | White | — | `RuntimeEvent::UserInput` |
+| `tool` | Blue | — | `RuntimeEvent::ToolExecuting` |
+| `tool` | Green | — | `RuntimeEvent::ToolComplete` |
+| `think` | DarkGray | Italic | `RuntimeEvent::ReasoningDelta` |
+| `reason` | DarkGray | — | `RuntimeEvent::Reasoning` |
+| `assist` | White | — | `RuntimeEvent::AssistantDelta` |
+| `done` | Green | Bold | `RuntimeEvent::Completed` |
+| `error` | Red | Bold | `RuntimeEvent::Error` |
 
 ## Example
 
 ```rust
-use dashboard::{HadlDashboard, init_terminal, restore_terminal};
+use dashboard::{DashboardState, render, run_tui};
 use types::RuntimeEvent;
-use graph::HadlGraph;
+use tokio::sync::mpsc;
 
-let mut terminal = init_terminal()?;
-let mut dashboard = HadlDashboard::new();
+// Option A — use the full TUI event loop:
+let (event_tx, event_rx) = mpsc::unbounded_channel();
+let (input_tx, mut input_rx) = mpsc::unbounded_channel();
 
-// Handle events from runtime
-dashboard.handle_event(RuntimeEvent::Started);
-dashboard.handle_event(RuntimeEvent::NodeEntered(node_index));
-dashboard.handle_event(RuntimeEvent::UserPrompt("What's your name?".into()));
+// Spawn the TUI on a dedicated task
+tokio::spawn(async move {
+    run_tui(event_rx, input_tx).await.unwrap();
+});
 
-// Render
+// Feed events from the runtime
+event_tx.send(RuntimeEvent::Started).unwrap();
+event_tx.send(RuntimeEvent::WorkflowEntered("my_workflow".into())).unwrap();
+event_tx.send(RuntimeEvent::UserPrompt("What's your name?".into())).unwrap();
+
+// Read user input when the prompt is answered
+let name = input_rx.recv().await.unwrap();
+
+// Option B — render manually into an existing terminal:
+let mut state = DashboardState::new();
+state.handle_event(RuntimeEvent::Started);
+state.handle_event(RuntimeEvent::WorkflowEntered("my_workflow".into()));
+
 terminal.draw(|frame| {
-    dashboard.draw(frame, &graph);
+    render(&state, frame);
 })?;
-
-// Handle input
-if dashboard.needs_input() {
-    dashboard.push_char('A');
-    let input = dashboard.take_input();
-}
-
-restore_terminal()?;
 ```
 
 ## Testing
