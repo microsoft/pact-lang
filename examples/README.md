@@ -1,47 +1,61 @@
 # HADL Examples
 
-Example workflows demonstrating HADL's embedded DSL.
+Example workflows demonstrating the HADL language.
 
 ## Running Examples
 
 ```bash
-# Build all examples
-cargo build --examples -p runtime
+# Install the CLI
+cargo install --path cli
 
 # Run a specific example
-cargo run --example hello -p runtime
+hadl examples/hello.hadl
+
+# Run with TUI dashboard
+hadl examples/hello.hadl --tui
+
+# Run with Copilot SDK for real LLM calls
+hadl examples/hello.hadl --copilot
 ```
 
 ## Examples
 
 | File | Description |
 |------|-------------|
-| `hello.rs` | Greeting agent — simplest possible workflow |
-| `schema.rs` | Interactive JSON schema builder with `var`/`while` feedback loop |
-| `architect.rs` | Meta-workflow that generates and iterates on HADL workflows |
-| `parallel.rs` | Async/await parallel computation |
-| `loop_demo.rs` | Text transformation with mutable loop control |
-| `policy_demo.rs` | File analysis with type definitions |
-| `antiquote.rs` | Rust antiquotation (`#expr`) in prompts |
-| `code_review.rs` | Code review agent — reviews diff file-by-file with `for`/records |
-| `research.rs` | Research agent — parallel search + iterative synthesis |
-| `planner.rs` | Task planner — subtask breakdown with approval and record updates |
-| `ralph.rs` | Agentic coding loop — plan requirements then pop/implement/push |
+| `hello.hadl` | Greeting agent — simplest possible workflow |
+| `schema.hadl` | Interactive JSON schema builder with `var`/`while` feedback loop |
+| `architect.hadl` | Meta-workflow that generates and iterates on HADL workflows |
+| `parallel.hadl` | Multiple tool calls demonstrating typed results |
+| `loop_demo.hadl` | Text transformation with mutable loop control |
+| `policy_demo.hadl` | File analysis with type definitions and tool principals (`as`) |
+| `code_review.hadl` | Code review agent — reviews diff file-by-file with `for`/records |
+| `research.hadl` | Research agent — search + iterative synthesis |
+| `planner.hadl` | Task planner — subtask breakdown with approval and record updates |
+| `ralph.hadl` | Agentic coding loop — plan requirements then pop/implement/push |
+| `js_demo.hadl` | JavaScript interop — `js` expressions with access to HADL variables |
+| `live_demo.hadl` | Interactive live demo with mutable state and `js` arithmetic |
+| `permissions.hadl` | Cedar policy enforcement with `@policy` pragma and `as` clauses |
 
 ## DSL Syntax
 
-Programs are written using the `hadl!` macro with `workflow` declarations:
+Programs are standalone `.hadl` files with `workflow` declarations:
 
-```rust
-use parser::hadl;
+```hadl
+workflow hello() -> String {
+    let name = user "What is your name?"
+    let greeting: String = tool "Generate a greeting for {name}"
+    user "Here you go: {greeting}"
+}
+```
 
-fn main() {
-    hadl! {
-        workflow hello() -> String {
-            let name = user "What is your name?"
-            tool "Generate a greeting for {name}"
-        }
-    }
+Use `@policy` to embed Cedar policy enforcement:
+
+```hadl
+@policy "permissions-policy.json"
+
+workflow permissions_demo() -> String {
+    let result: String = tool "Query data" as "db_admin"
+    result
 }
 ```
 

@@ -13,7 +13,6 @@ cargo test
 cargo test -p types
 cargo test -p syntax
 cargo test -p typecheck
-cargo test -p parser
 cargo test -p runtime
 cargo test -p policy
 cargo test -p dashboard
@@ -21,9 +20,6 @@ cargo test -p cli
 
 # Run a single test by name
 cargo test test_parse_let_binding
-
-# Build all eDSL examples
-cargo build --examples -p runtime
 
 # Install CLI locally
 cargo install --path cli
@@ -36,48 +32,48 @@ hadl program.hadl
 
 # Run with Copilot SDK backend and Cedar policy file
 hadl program.hadl --copilot --policy policy.json
+
+# Run a HADL example
+hadl examples/hello.hadl
 ```
 
 ## Architecture
 
-HADL is a runtime for executing agentic programs, built on the Copilot SDK. Programs are written in an expression-based Rust eDSL (`hadl!` macro) that is type-checked at compile time and interpreted via a tree-walking AST interpreter at runtime.
+HADL is a runtime for executing agentic programs, built on the Copilot SDK. Programs are standalone `.hadl` source files parsed at load time by a pest PEG grammar, type-checked, and interpreted via a tree-walking AST interpreter.
 
 ### Workspace Crates (dependency order)
 
 1. **`types`** — `SchemaType`, `Value`, `RuntimeEvent`, `RuntimeError`, `ValidationError`, `HasSchema` trait
-2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), `syn`-based parsing, `Display`/`ToTokens` impls
+2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), pest PEG grammar (`hadl.pest`), `pest_parse::parse_program`
 3. **`typecheck`** — Bidirectional type checker: `infer`/`check`/`subtype`/`check_program`
-4. **`parser`** — Proc-macro crate exporting the `hadl!` macro (parse → typecheck → AST codegen)
-5. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets evaluated via Cedar policies
-6. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper
-7. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
-8. **`cli`** — `hadl` binary combining runtime + dashboard + policy
+4. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets evaluated via Cedar policies
+5. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper; `boa_engine` for JS expressions
+6. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
+7. **`cli`** — `hadl` binary: reads `.hadl` files, resolves `@policy` pragmas, combines runtime + dashboard + policy
 
-### Macro Pipeline
+### Parser Pipeline
 
 ```
-hadl! { ... }
-    ↓ [syn Parse impls in syntax/src/parse.rs]
-syntax::Program (AST)
+.hadl source file
+    ↓ [syntax::parse_program in syntax/src/pest_parse.rs]
+syntax::Program (AST) + Pragmas
     ↓ [typecheck::check_program in typecheck/src/lib.rs]
-Type-validated AST (compile errors on failure)
-    ↓ [ToTokens impls in syntax/src/ast.rs]
-Rust code that reconstructs the Program AST at runtime
-    ↓ [runtime::Interpreter]
+Type-validated AST (errors on failure)
+    ↓ [runtime::Interpreter in runtime/src/lib.rs]
 Tree-walking evaluation with Copilot SDK calls
 ```
 
-The `hadl!` macro type-checks at **compile time** and emits Rust code that builds a `syntax::Program` value. At **runtime**, the `Interpreter` tree-walks this AST — there is no intermediate graph IR.
+The CLI reads `.hadl` files, parses them with the pest PEG grammar into a `syntax::Program` AST, type-checks, then interprets. There is no compile-time macro step — parsing and type checking happen at load time.
 
 ### Key Source Files
 
-- **`syntax/src/ast.rs`** — AST node types: `Program`, `Declaration`, `WorkflowDecl`, `TypeDecl`, `Type` (9 variants), `Expr` (25 variants), `Prompt`, `FieldInit`
-- **`syntax/src/parse.rs`** — `impl Parse for T` for all AST nodes, expression parser with precedence levels
-- **`syntax/src/keywords.rs`** — Custom keyword definitions (`workflow`, `user`, `tool`, `agent`, `parallel`, `var`)
-- **`typecheck/src/lib.rs`** — `TypeEnv`, `TypeError` (13 variants with spans), `infer`/`check`/`subtype`/`check_program`
-- **`parser/src/lib.rs`** — Proc-macro entry point: parse → typecheck → emit errors or `quote!` AST reconstruction
-- **`runtime/src/lib.rs`** — `Interpreter`, `InterpreterContext`, `InputProvider` trait, `StdinInput`
+- **`syntax/hadl.pest`** — PEG grammar: pragmas, types, expressions, JS interop, `as` clauses
+- **`syntax/src/ast.rs`** — AST node types: `Program`, `Pragma`, `Declaration`, `WorkflowDecl`, `TypeDecl`, `Type`, `Expr` (including `Js`, `Call` with principals), `Prompt`, `FieldInit`
+- **`syntax/src/pest_parse.rs`** — `parse_program()`: pest grammar → AST builder functions
+- **`typecheck/src/lib.rs`** — `TypeEnv`, `TypeError`, `infer`/`check`/`subtype`/`check_program`
+- **`runtime/src/lib.rs`** — `Interpreter`, `InterpreterContext`, `InputProvider` trait, `eval_js()` for boa_engine JS evaluation
 - **`runtime/src/copilot.rs`** — `CopilotClient` wrapping the Copilot SDK for tool/agent calls
+- **`cli/src/main.rs`** — CLI entry: parse `.hadl` file, resolve `@policy` pragma, build context, run interpreter
 
 ### Runtime Execution Model
 
@@ -108,25 +104,18 @@ The `Interpreter` evaluates expressions recursively:
 
 ## Key Conventions
 
-### eDSL Parser Design (syntax/ crate)
+### Parser Design (syntax/ crate)
 
 - Expression-based grammar: everything returns a value; newlines separate expressions (`;` also works)
 - `let` is immutable, `var` is mutable; `name = expr` reassigns mutable variables
 - `if` has optional `else` branch (no else → side-effect only)
-- AST types in `ast.rs` depend on `syn::Expr` for antiquotation and `proc_macro2::Span` for source locations
-- `impl Parse` for all AST nodes lives in `parse.rs` with helper functions
+- AST types in `ast.rs` with `syntax::Span` for source locations
+- Pest PEG grammar in `hadl.pest`; builder functions in `pest_parse.rs`
 - Parsing precedence: primary → postfix (`.field`, `[i]`) → comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) → sequencing (`;`)
 - Record disambiguation: type uses `:` (`{ name: String }`), expr uses `=` (`{ name = "John" }`), update uses `|` (`{ r | name = "Matt" }`)
-- `syn::Expr` doesn't impl `Debug` → manual `Debug` impl for `Prompt` enum
-- String interpolation `{var}` in `LitStr` is stored as-is; resolution happens in the interpreter
-
-### Antiquotation
-
-Prompt arguments accept either a string literal or a `#`-prefixed Rust expression (`Prompt::Lit | Prompt::Antiquote`):
-- `#ident` — simple Rust variable or path
-- `#expr.method()` — method calls, field access
-- `#(complex_expr)` — parenthesized for complex expressions (closures, format!, etc.)
-- After `#`, `syn::Expr` greedily parses until the next non-expression token
+- String interpolation `{var}` in string literals is stored as-is; resolution happens in the interpreter
+- `js <code>` captures everything until newline or `;`; code is evaluated by boa_engine at runtime
+- `tool`/`agent` expressions support `as "principal"` clause for Cedar policy enforcement
 
 ### Bidirectional Type Checking (typecheck/ crate)
 
@@ -138,13 +127,44 @@ Prompt arguments accept either a string literal or a `#`-prefixed Rust expressio
 - **Array/Async covariance**, arrow contravariance in arg / covariance in return
 - **Deep type resolution**: `Named("Foo")` is recursively expanded through type declarations
 - **Workflow typing**: `workflow f(a: A, b: B) -> R` gets curried arrow type `(A -> (B -> R))`; body checked `≤ R`
-- **`TypeError`**: 13 variants with `thiserror::Error`, all carrying `proc_macro2::Span` for precise compile errors
+- **`TypeError`**: variants with `thiserror::Error`, all carrying `syntax::Span` for precise error reporting
 - **Two-pass `check_program`**: collect type + workflow declarations, then check each workflow body
+
+### JavaScript Interop
+
+`js <expr>` evaluates JavaScript inline via `boa_engine`:
+- JS code captures everything until the next newline or `;`
+- All HADL variables in scope are injected into the JS global context
+- Results are automatically converted back to HADL values (numbers, strings, booleans, arrays, objects)
+- JS errors are wrapped in `InterpreterError::JsError`
+
+```hadl
+let x: Size = js 2 + 3
+let greeting: String = js "Hello, " + name + "!"
+```
+
+### Pragmas
+
+File-level directives that appear before declarations:
+
+- `@policy "path/to/policy.json"` — loads a Cedar policy file for runtime authorization
+  - Path is resolved relative to the `.hadl` file's directory
+  - CLI `--policy` flag overrides the pragma if both are specified
+  - Policy is used by `check_policy()` before every tool/agent call
+
+```hadl
+@policy "permissions-policy.json"
+
+workflow demo() -> String {
+    let result: String = tool "Query data" as "db_admin"
+    result
+}
+```
 
 ### Error Handling
 
 - `types::RuntimeError` for runtime failures, `types::ValidationError` for schema validation
-- `runtime::InterpreterError` wraps `RuntimeError` with interpreter-specific variants (UndefinedVariable, PolicyViolation, etc.)
+- `runtime::InterpreterError` wraps `RuntimeError` with interpreter-specific variants (UndefinedVariable, PolicyViolation, JsError, etc.)
 - All errors derive `thiserror::Error`
 
 ### Async Runtime
@@ -156,8 +176,8 @@ Prompt arguments accept either a string literal or a `#`-prefixed Rust expressio
 
 ### Testing Patterns
 
-- Parser tests use `syn::parse_str::<T>()` for individual constructs (~71 tests in `syntax/src/parse.rs`)
-- Runtime integration tests in `runtime/tests/`: `codegen_tests.rs` (end-to-end macro → interpreter) and `roundtrip_tests.rs` (AST reconstruction fidelity)
+- Pest parser tests in `syntax/src/pest_parse.rs`: parse source strings with `parse_program()` and verify AST structure
+- Runtime integration tests in `runtime/tests/`: end-to-end `.hadl` source → parse → interpret
 - Schema tests in `types/tests/`: subtyping laws, validation, JSON↔SchemaType conversion, diagnostics
 - Property-based tests via `proptest` in `types/tests/schema_subtyping.rs` for subtyping invariants (reflexivity, transitivity, antisymmetry)
 - Test input provider: `MockInput(Vec<String>)` struct defined locally in runtime test files, implements `InputProvider`

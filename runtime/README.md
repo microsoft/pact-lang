@@ -84,6 +84,7 @@ pub enum InterpreterError {
     NotImplemented(String),    // Feature not yet supported
     PolicyViolation(String),   // Cedar policy denied the operation
     CopilotError(String),      // Copilot SDK returned an error
+    JsError(String),           // JavaScript evaluation error (boa_engine)
     Runtime(RuntimeError),     // Underlying runtime error (I/O, etc.)
 }
 ```
@@ -127,18 +128,14 @@ async fn shutdown(self)
 ## Example
 
 ```rust
-use parser::hadl;
 use runtime::{Interpreter, InterpreterContext, StdinInput};
 use std::sync::Arc;
 
 #[tokio::main]
 async fn main() {
-    let program = hadl! {
-        workflow hello() -> String {
-            let name = user "What is your name?"
-            tool "Generate a greeting for {name}"
-        }
-    };
+    // Parse a .hadl source file with the pest parser
+    let source = std::fs::read_to_string("hello.hadl").unwrap();
+    let program = syntax::parse_program(&source).unwrap();
 
     let ctx = InterpreterContext {
         input_provider: Arc::new(StdinInput),
@@ -181,6 +178,7 @@ impl InputProvider for MyInputProvider {
    - **Control flow**: `if`/`while`/`for` evaluated as expected
    - **Data structures**: arrays, records, field access, indexing, record updates
    - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=`
+   - **`js` expressions**: call `eval_js()` with boa_engine, inject HADL variables into JS scope, convert result back
 3. All values are `serde_json::Value` at runtime
 4. String interpolation replaces `{var}` in prompts with environment values
 5. Returns the final value from the workflow body

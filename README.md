@@ -5,12 +5,13 @@ A runtime system for executing agentic programs written in a human-readable DSL,
 ## Overview
 
 HADL provides:
-- **An expression-based Agent DSL** embedded in Rust via proc-macro (`hadl!`)
+- **A standalone Agent DSL** with `.hadl` source files parsed by a pest PEG grammar
 - **Typed workflows** as first-class functions with parameters and return types
 - **Three prompt types**: `user` (human), `tool` (LLM tool call), `agent` (LLM agent)
-- **Async/await** syntax for concurrent task execution
-- **Bidirectional type checking** at compile time via proc-macro
+- **JavaScript interop** — `js <expr>` evaluates JavaScript via `boa_engine` with access to HADL variables
+- **Bidirectional type checking** at load time before interpretation
 - **Cedar-based authorization** — runtime policy enforcement for tool/agent calls
+- **`@policy` pragma** — embed Cedar policy path directly in `.hadl` source files
 - **Strongly-typed values** with validation and subtyping at the runtime level
 - **TUI Dashboard**: Real-time event-driven visualization with ratatui
 
@@ -20,32 +21,29 @@ HADL provides:
 # Build and install the CLI
 cargo install --path cli
 
-# Run with TUI dashboard
-hadl program.hadl --tui
+# Run a HADL program
+hadl examples/hello.hadl
 
-# Run headless (stdin input)
-hadl program.hadl
+# Run with TUI dashboard
+hadl examples/hello.hadl --tui
 
 # Run with Copilot SDK backend and Cedar policy enforcement
-hadl program.hadl --copilot --policy policy.json
-
-# Build eDSL examples
-cargo build --examples -p runtime
+hadl examples/hello.hadl --copilot --policy permissions-policy.json
 ```
 
 ### Hello World
 
-```rust
-use parser::hadl;
-
-fn main() {
-    hadl! {
-        workflow hello() -> String {
-            let name = user "What is your name?"
-            tool "Generate a friendly greeting for {name}"
-        }
-    }
+```hadl
+workflow hello() -> String {
+    let name = user "What is your name?"
+    let greeting: String = tool "Generate a warm, personalized greeting for {name}"
+    user "Here you go: {greeting}"
 }
+```
+
+Save as `hello.hadl` and run:
+```bash
+hadl hello.hadl
 ```
 
 ---
@@ -112,7 +110,6 @@ agent "Classify this input: {text}"
 ```
 [String]                              // Array of strings
 { name: String, age: Size }           // Record / struct
-Async<String>                         // Async handle
 (String -> Bool)                      // Arrow type (workflow type)
 Person                                // Named type reference
 ```
@@ -185,14 +182,6 @@ for item in items {
 }
 ```
 
-#### Async / Await
-
-```
-let handle = async tool "Slow computation" ;
-// ... do other work ...
-await handle
-```
-
 #### Data Constructors
 
 ```
@@ -220,23 +209,36 @@ arr[0].name       // Chained access
 (user "hi")       // Parenthesized grouping
 ```
 
-### Rust Antiquotation
+#### JavaScript Expressions
 
-Embed Rust expressions in prompt positions using `#`:
+Evaluate JavaScript inline via `boa_engine`. All HADL variables in scope are available in the JS context:
 
-```rust
-let prompt = "What is your name?";
+```
+let x: Size = js 2 + 3
+let greeting: String = js "Hello, " + name + "!"
+let result: Size = js x * 10
+```
 
-hadl! {
-    workflow demo() -> String {
-        let name = user #prompt                                  // variable
-        let resp: String = tool #make_description(&name)         // function call
-        tool #(format!("Say goodbye to {}", "world"))            // complex expression
-    }
+`js` captures everything until the next newline or `;`. The result is converted back to a HADL value.
+
+### Pragmas
+
+Pragmas are file-level directives that appear before any declarations.
+
+#### `@policy`
+
+Load a Cedar policy file for runtime authorization:
+
+```
+@policy "permissions-policy.json"
+
+workflow demo() -> String {
+    let result: String = tool "Query data" as "db_admin"
+    result
 }
 ```
 
-After `#`, `syn::Expr` greedily parses a full Rust expression. For complex expressions with commas, wrap in parentheses: `#(expr)`.
+The policy path is resolved relative to the `.hadl` file's directory. The CLI `--policy` flag overrides the pragma if both are specified.
 
 ### String Interpolation
 
@@ -253,47 +255,41 @@ tool "Generate a greeting for {name}"
 
 ### Schema Builder
 
-```rust
-hadl! {
-    workflow schema_builder() -> Schema {
-        var request = user "What data schema are we building today?";
-        var retry: Bool = true;
-        while (retry) {
-            let schema: Schema = tool "Create a JSON schema for: {request}";
-            request = user "Does this schema look ok? Provide feedback:\n{schema}";
-            retry = tool "convert {request} to Bool";
-            if (retry) {
-                user "Apologies, retrying..."
-            }
+```hadl
+workflow schema_builder() -> Schema {
+    var request = user "What data schema are we building today?"
+    var retry: Bool = true
+    while (retry) {
+        let schema: Schema = tool "Create a JSON schema for: {request}"
+        request = user "Does this schema look ok? Provide feedback:\n{schema}"
+        retry = tool "convert {request} to Bool"
+        if (retry) {
+            user "Apologies, retrying..."
         }
     }
 }
 ```
 
-### Parallel Tasks
+### JavaScript Interop
 
-```rust
-hadl! {
-    workflow parallel_demo() -> Size {
-        let x = user "Enter a number:"
-        let doubled = async tool "Compute {x} * 2"
-        let shifted = async tool "Compute {x} + 10"
-        let d = await doubled
-        let s = await shifted
-        tool "Compute {d} + {s}"
-    }
+```hadl
+workflow js_demo() -> Size {
+    let x: Size = js 2 + 3
+    let name = user "What is your name?"
+    let greeting: String = js "Hello, " + name + "!"
+    user "JS says: {greeting}"
+    let result: Size = js x * 10
+    result
 }
 ```
 
 ### With Type Definitions
 
-```rust
-hadl! {
-    type Analysis = { filename: String, line_count: Size, summary: String }
+```hadl
+type Analysis = { filename: String, line_count: Size, summary: String }
 
-    workflow analyze(file_path: String) -> Analysis {
-        tool "Analyze file at {file_path}: report filename, line count, and summary"
-    }
+workflow analyze(file_path: String) -> Analysis {
+    tool "Analyze file at {file_path}: report filename, line count, and summary"
 }
 ```
 
@@ -302,64 +298,68 @@ hadl! {
 ## Full Grammar (EBNF)
 
 ```ebnf
-program           = declaration* ;
+program           = pragma* declaration* ;
+pragma            = "@" pragma_kind ;
+pragma_kind       = "policy" STRING ;
+
 declaration       = workflow_decl | type_decl ;
 
 type_decl         = "type" IDENTIFIER "=" type ;
 
-workflow_decl     = "workflow" IDENTIFIER "(" params? ")" "->" type "{" expr "}" ;
+workflow_decl     = "workflow" IDENTIFIER "(" params? ")" "->" type "{" expr_seq "}" ;
 params            = param ("," param)* ;
 param             = IDENTIFIER ":" type ;
 
 type              = "String" | "Size" | "Bool" | "Schema"
                   | "[" type "]"
-                  | "Async" "<" type ">"
                   | "(" type "->" type ")"
                   | "{" field ("," field)* "}"
                   | IDENTIFIER ;
 
 field             = IDENTIFIER ":" type ;
 
-expr              = let_expr
+expr_seq          = expr ((NEWLINE | ";") expr)* ;
+
+expr              = expr_primary (cmp_op expr_primary)? ;
+cmp_op            = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+
+expr_primary      = expr_atom postfix* ;
+postfix           = "." IDENTIFIER | "[" expr "]" ;
+
+expr_atom         = let_expr
                   | var_expr
-                  | assign_expr
                   | for_expr
                   | while_expr
                   | if_expr
-                  | "async" expr
-                  | "await" expr
-                  | record_expr
+                  | js_expr
+                  | "user" STRING
+                  | "tool" STRING as_clause?
+                  | "agent" STRING as_clause?
                   | record_update
+                  | record_expr
                   | array_expr
                   | "(" expr ")"
-                  | "user" PROMPT
-                  | "tool" PROMPT
-                  | "agent" PROMPT
-                  | expr "==" expr
-                  | expr "!=" expr
-                  | expr "[" expr "]"
-                  | expr "." IDENTIFIER
                   | STRING | SIZE_LIT | BOOL_LIT
-                  | IDENTIFIER
-                  | expr (";" | NEWLINE) expr ;   (* newlines serve as implicit ";" *)
+                  | IDENTIFIER "=" expr        (* assignment *)
+                  | IDENTIFIER ;               (* variable reference *)
 
 let_expr          = "let" IDENTIFIER (":" type)? "=" expr ;
 var_expr          = "var" IDENTIFIER (":" type)? "=" expr ;
-assign_expr       = IDENTIFIER "=" expr ;
-for_expr          = "for" IDENTIFIER "in" expr "{" expr "}" ;
-while_expr        = "while" "(" expr ")" "{" expr "}" ;
-if_expr           = "if" "(" expr ")" "{" expr "}" ("else" "{" expr "}")? ;
+for_expr          = "for" IDENTIFIER "in" expr "{" expr_seq "}" ;
+while_expr        = "while" "(" expr ")" "{" expr_seq "}" ;
+if_expr           = "if" "(" expr ")" "{" expr_seq "}" ("else" "{" expr_seq "}")? ;
+js_expr           = "js" JS_CODE ;
+as_clause         = "as" STRING ;
 record_expr       = "{" field_init ("," field_init)* "}" ;
 record_update     = "{" expr "|" field_init ("," field_init)* "}" ;
 field_init        = IDENTIFIER "=" expr ;
 array_expr        = "[" (expr ("," expr)*)? "]" ;
 
-PROMPT            = STRING | "#" EXPR ;
 STRING            = '"' [^"]* '"' ;
 SIZE_LIT          = [0-9]+ ;
 BOOL_LIT          = "true" | "false" ;
 IDENTIFIER        = [a-zA-Z_][a-zA-Z0-9_]* ;
-EXPR              = <any valid Rust expression> ;
+JS_CODE           = <characters until newline or ";">  ;
 ```
 
 ---
@@ -369,17 +369,18 @@ EXPR              = <any valid Rust expression> ;
 | Crate | Description |
 |-------|-------------|
 | [`types`](types/) | Core types: `SchemaType`, `Value`, `RuntimeEvent`, errors |
-| [`syntax`](syntax/) | AST types and `syn`-based parsing for the eDSL |
-| [`typecheck`](typecheck/) | Bidirectional type checker for compile-time validation |
-| [`parser`](parser/) | Proc-macro crate exporting the `hadl!` macro |
+| [`syntax`](syntax/) | AST types and pest PEG grammar for `.hadl` files |
+| [`typecheck`](typecheck/) | Bidirectional type checker |
 | [`policy`](policy/) | Cedar-based runtime authorization for workflows |
-| [`runtime`](runtime/) | Tree-walking AST interpreter with Copilot SDK integration |
+| [`runtime`](runtime/) | Tree-walking AST interpreter with Copilot SDK and boa_engine JS |
 | [`dashboard`](dashboard/) | Event-driven TUI visualization with ratatui |
 | [`cli`](cli/) | Command-line interface (`hadl` binary) |
 
 ---
 
 ## Architecture
+
+The CLI reads `.hadl` source files, parses them with the pest PEG grammar, type-checks the AST, then interprets it via the tree-walking interpreter.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -416,8 +417,8 @@ cargo test
 # Run tests for a specific crate
 cargo test -p syntax
 
-# Build examples
-cargo build --examples -p runtime
+# Run a HADL example
+hadl examples/hello.hadl
 ```
 
 ## License
