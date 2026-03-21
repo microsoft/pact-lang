@@ -85,6 +85,8 @@ pub struct Interpreter<I: InputProvider> {
     type_declarations: HashMap<String, Type>,
     /// Tool call provenance: variable name → how it was produced.
     provenance: HashMap<String, ToolProvenance>,
+    /// Maximum retries for self-healing schema errors (from @retries pragma).
+    max_retries: usize,
 }
 
 impl<I: InputProvider> Interpreter<I> {
@@ -97,6 +99,7 @@ impl<I: InputProvider> Interpreter<I> {
             schema_types: HashMap::new(),
             type_declarations: HashMap::new(),
             provenance: HashMap::new(),
+            max_retries: 3,
         }
     }
 
@@ -111,6 +114,13 @@ impl<I: InputProvider> Interpreter<I> {
     /// Arguments are bound to the workflow's parameters before evaluating the body.
     /// Pass an empty map for workflows with no parameters.
     pub async fn run(&mut self, program: &Program, args: &HashMap<String, JsonValue>) -> Result<JsonValue, InterpreterError> {
+        // Extract pragmas
+        for pragma in &program.pragmas {
+            if let Pragma::Retries(n) = pragma {
+                self.max_retries = *n as usize;
+            }
+        }
+
         // Collect type declarations for re-typechecking
         for decl in &program.declarations {
             if let Declaration::Type(td) = decl {
@@ -527,7 +537,7 @@ impl<I: InputProvider> Interpreter<I> {
         remaining: &[Expr],
         original_err: &InterpreterError,
     ) -> Result<(), InterpreterError> {
-        const MAX_RETRIES: usize = 3;
+        let max_retries = self.max_retries;
         let err_msg = original_err.to_string();
 
         // Get the causal chain of tool calls that contributed to this schema
@@ -543,15 +553,15 @@ impl<I: InputProvider> Interpreter<I> {
                 None => continue,
             };
 
-            for attempt in 1..=MAX_RETRIES {
+            for attempt in 1..=max_retries {
                 // Build retry prompt with error feedback
                 let retry_prompt = format!(
                     "{}\n\n[Type Error - attempt {}/{}] The previous result caused a type error:\n{}\nPlease fix the output to resolve this error.",
-                    prov.prompt, attempt, MAX_RETRIES, err_msg
+                    prov.prompt, attempt, max_retries, err_msg
                 );
 
                 self.emit(RuntimeEvent::ExprEvaluating(
-                    format!("retrying `{}` (attempt {}/{})", cause_var, attempt, MAX_RETRIES)
+                    format!("retrying `{}` (attempt {}/{})", cause_var, attempt, max_retries)
                 ));
 
                 // Re-invoke the tool call
@@ -587,7 +597,7 @@ impl<I: InputProvider> Interpreter<I> {
 
         // All retries exhausted
         Err(InterpreterError::SchemaTypeError(format!(
-            "schema type error after {} retries: {}", MAX_RETRIES, err_msg
+            "schema type error after {} retries: {}", max_retries, err_msg
         )))
     }
 

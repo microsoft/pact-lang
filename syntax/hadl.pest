@@ -15,8 +15,9 @@ NEWLINE    = _{ "\n" }
 program = { SOI ~ NEWLINE* ~ (pragma ~ NEWLINE*)* ~ (declaration ~ NEWLINE*)* ~ EOI }
 
 pragma        = { "@" ~ pragma_kind }
-pragma_kind   = { pragma_policy }
+pragma_kind   = { pragma_policy | pragma_retries }
 pragma_policy = { "policy" ~ string_lit }
+pragma_retries = { "retries" ~ size_lit }
 
 declaration = { workflow_decl | type_decl }
 

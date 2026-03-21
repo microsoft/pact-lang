@@ -37,6 +37,7 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub enum Pragma {
     Policy(LitStr),
+    Retries(u64),
 }
 
 /// A top-level declaration.

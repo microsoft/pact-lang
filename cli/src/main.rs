@@ -94,10 +94,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let policy_path = cli.policy.clone().or_else(|| {
         program.pragmas.iter().find_map(|p| match p {
             Pragma::Policy(lit) => {
-                // Resolve relative to the program file's directory
                 let base = cli.program.parent().unwrap_or(std::path::Path::new("."));
                 Some(base.join(&lit.value))
             }
+            _ => None,
         })
     });
 

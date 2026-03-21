@@ -48,6 +48,12 @@ fn build_pragma(pair: pest::iterators::Pair<Rule>) -> Result<Pragma, String> {
                     let s = first_inner(kind)?;
                     Ok(Pragma::Policy(build_string(s)?))
                 }
+                Rule::pragma_retries => {
+                    let n = first_inner(kind)?;
+                    let value = n.as_str().parse::<u64>()
+                        .map_err(|e| format!("Invalid retries value: {e}"))?;
+                    Ok(Pragma::Retries(value))
+                }
                 _ => Err(format!("Unknown pragma kind: {:?}", kind.as_rule())),
             }
         }
@@ -591,6 +597,7 @@ workflow demo() -> String {
         assert_eq!(program.pragmas.len(), 1);
         match &program.pragmas[0] {
             Pragma::Policy(lit) => assert_eq!(lit.value, "policies.json"),
+            _ => panic!("Expected Policy pragma"),
         }
     }
 
