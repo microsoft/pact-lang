@@ -117,9 +117,9 @@ impl Environment {
         self.type_declarations.insert(name, ty);
     }
 
-    /// Build a `typecheck::TypeEnv` from the current state for re-typechecking.
-    pub fn to_type_env(&self) -> typecheck::TypeEnv {
-        let mut env = typecheck::TypeEnv::new();
+    /// Build a `syntax::TypeEnv` from the current state for re-typechecking.
+    pub fn to_type_env(&self) -> syntax::TypeEnv {
+        let mut env = syntax::TypeEnv::new();
 
         for (name, var) in &self.vars {
             let ty = if var.schema_type.is_some() {

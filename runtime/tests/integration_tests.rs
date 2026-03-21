@@ -58,7 +58,7 @@ fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockInput> {
 async fn run(src: &str, inputs: Vec<String>) -> Result<JsonValue, String> {
     let program = syntax::parse_program(src).map_err(|e| e.to_string())?;
 
-    if let Err(errors) = typecheck::check_program(&program) {
+    if let Err(errors) = syntax::check_program(&program) {
         return Err(errors
             .iter()
             .map(|e| e.to_string())
@@ -892,7 +892,7 @@ async fn run_with_args(
     args: HashMap<String, JsonValue>,
 ) -> Result<JsonValue, String> {
     let program = syntax::parse_program(src).map_err(|e| e.to_string())?;
-    if let Err(errors) = typecheck::check_program(&program) {
+    if let Err(errors) = syntax::check_program(&program) {
         return Err(errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", "));
     }
     let mut interp = Interpreter::new(make_ctx(vec![]));
@@ -992,7 +992,7 @@ async fn e2e_schema_to_type_conversion() {
         },
         required: vec!["name".into()],
     };
-    let ty = typecheck::schema_to_type(&schema);
+    let ty = syntax::schema_to_type(&schema);
     // Should be a Record with name: String and age: Size
     match ty {
         syntax::Type::Record(fields) => {

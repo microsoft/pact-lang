@@ -9,7 +9,6 @@ path = "src/main.rs"
 
 [dependencies]
 syntax = { path = "../syntax" }
-typecheck = { path = "../typecheck" }
 types = { path = "../types" }
 runtime = { path = "../runtime" }
 dashboard = { path = "../dashboard" }

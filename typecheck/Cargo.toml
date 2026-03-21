@@ -1,9 +1,0 @@
-[package]
-name = "typecheck"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-syntax = { path = "../syntax" }
-types = { path = "../types" }
-thiserror = "2"

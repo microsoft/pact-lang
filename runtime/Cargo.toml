@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 syntax = { path = "../syntax" }
 types = { path = "../types" }
-typecheck = { path = "../typecheck" }
 copilot-sdk = { git = "https://github.com/copilot-community-sdk/copilot-sdk-rust" }
 policy = { path = "../policy" }
 tokio = { version = "1", features = ["full"] }

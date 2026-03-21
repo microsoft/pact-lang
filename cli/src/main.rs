@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Type-check the program (unless --no-typecheck is set)
     if !cli.no_typecheck {
-        if let Err(errors) = typecheck::check_program(&program) {
+        if let Err(errors) = syntax::check_program(&program) {
             for err in &errors {
                 eprintln!("type error: {err}");
             }

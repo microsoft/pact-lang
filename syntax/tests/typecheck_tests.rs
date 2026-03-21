@@ -3,7 +3,7 @@
 //! Each test parses a HADL program, runs `check_program`, and asserts the result.
 //! Tests are organized by category: literals, bindings, control flow, data, etc.
 
-use typecheck::*;
+use syntax::check::*;
 use syntax::*;
 
 // ---------------------------------------------------------------------------

@@ -6,3 +6,5 @@ edition.workspace = true
 [dependencies]
 pest = "2"
 pest_derive = "2"
+types = { path = "../types" }
+thiserror = "2"

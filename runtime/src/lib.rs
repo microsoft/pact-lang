@@ -1,13 +1,26 @@
 //! AST interpreter for HADL programs.
 //!
 //! Tree-walking evaluator over `syntax::Expr`.
+//!
+//! # Module structure
+//! - `environment` — Unified variable state (values, schema types, provenance)
+//! - `js` — JavaScript evaluation via Boa
+//! - `interpolation` — String `{var}` substitution
+//! - `lvalue` — Nested field/index assignment
+//! - `provenance` — Tool call tracking
+//! - `copilot` — Copilot SDK client
+//! - `helpers` — Small pure utility functions
 
 pub mod copilot;
 pub mod environment;
+pub mod helpers;
 pub mod lvalue;
 pub mod provenance;
 pub mod interpolation;
 mod js;
+
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -24,7 +37,10 @@ use syntax::*;
 use types::{RuntimeError, RuntimeEvent, Value};
 
 pub use copilot::CopilotClient;
+pub use helpers::json_to_type;
 pub use types::RuntimeError as RtError;
+
+use helpers::{as_bool, cmp_op, lvalue_err_to_interp};
 
 // ---------------------------------------------------------------------------
 // Input provider
@@ -166,7 +182,7 @@ impl<I: InputProvider> Interpreter<I> {
                 let schema_type = if matches!(ty, Some(Type::Schema)) {
                     match serde_json::from_value::<types::SchemaType>(val.clone()) {
                         Ok(schema) => {
-                            Some(typecheck::schema_to_type(&schema))
+                            Some(syntax::schema_to_type(&schema))
                         }
                         Err(e) => {
                             return Err(InterpreterError::SchemaTypeError(
@@ -495,7 +511,7 @@ impl<I: InputProvider> Interpreter<I> {
         };
 
         // We don't know the expected return type here, so we just infer
-        if let Err(err) = typecheck::infer_expr(&mut env.clone(), &remaining_expr) {
+        if let Err(err) = syntax::infer_expr(&mut env.clone(), &remaining_expr) {
             return Err(InterpreterError::SchemaTypeError(err.to_string()));
         }
 
@@ -562,7 +578,7 @@ impl<I: InputProvider> Interpreter<I> {
                 if cause_var == schema_var {
                     match serde_json::from_value::<types::SchemaType>(new_val) {
                         Ok(schema) => {
-                            let concrete_type = typecheck::schema_to_type(&schema);
+                            let concrete_type = syntax::schema_to_type(&schema);
                             self.env.set_schema_type(schema_var, concrete_type);
                         }
                         Err(_) => continue, // Schema still invalid, retry

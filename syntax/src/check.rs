@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use syntax::*;
+use crate::*;
 
 // ---------------------------------------------------------------------------
 // Type environment
@@ -378,7 +378,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
         Expr::User(_) | Expr::Agent { .. } => Ok(Type::String),
         Expr::Tool { prompt, .. } => Err(TypeError::ToolRequiresAnnotation {
             span: match prompt {
-                syntax::Prompt::Lit(lit) => lit.span,
+                Prompt::Lit(lit) => lit.span,
             },
         }),
 

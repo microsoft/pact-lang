@@ -1,5 +1,7 @@
 mod ast;
 mod pest_parse;
+pub mod check;
 
 pub use ast::*;
 pub use pest_parse::parse_program;
+pub use check::{TypeEnv, TypeError, check_program, check_expr, infer_expr, resolve, schema_to_type};

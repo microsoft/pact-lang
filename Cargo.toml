@@ -1,5 +1,5 @@
 [workspace]
-members = ["types", "dashboard", "runtime", "cli", "policy", "syntax", "typecheck"]
+members = ["types", "dashboard", "runtime", "cli", "policy", "syntax"]
 resolver = "3"
 
 [workspace.package]
