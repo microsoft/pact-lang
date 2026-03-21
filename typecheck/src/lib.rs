@@ -726,3 +726,37 @@ fn span_of(expr: &Expr) -> Span {
         _ => Span::dummy(),
     }
 }
+
+// ---------------------------------------------------------------------------
+// SchemaType → Type conversion (for gradual schema typing)
+// ---------------------------------------------------------------------------
+
+/// Convert a runtime `SchemaType` into a compile-time `Type`.
+///
+/// This is the bridge for gradual typing: when a `Schema`-typed value is
+/// produced at runtime, we convert it to a concrete `Type` and re-typecheck
+/// the remainder of the workflow body.
+pub fn schema_to_type(schema: &types::SchemaType) -> Type {
+    use types::SchemaType;
+    match schema {
+        SchemaType::Null => Type::Unit,
+        SchemaType::Boolean => Type::Bool,
+        SchemaType::Integer { .. } => Type::Size,
+        SchemaType::Number { .. } => Type::Size,
+        SchemaType::String { .. } => Type::String,
+        SchemaType::Enum(_) => Type::String,
+        SchemaType::Array { items, .. } => {
+            Type::Array(Box::new(schema_to_type(items)))
+        }
+        SchemaType::Object { properties, .. } => {
+            let fields = properties.iter().map(|(name, ty)| {
+                Field {
+                    name: Ident { name: name.clone(), span: Span::dummy() },
+                    ty: schema_to_type(ty),
+                }
+            }).collect();
+            Type::Record(fields)
+        }
+        SchemaType::Ref => Type::Schema,
+    }
+}
