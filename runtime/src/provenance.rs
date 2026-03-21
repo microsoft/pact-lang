@@ -109,10 +109,12 @@ mod tests {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "summarize {doc}".to_string(),
                 span: syntax::Span { start: 0, end: 15 },
+                parts: vec![],
             }),
             principal: Some(syntax::LitStr {
                 value: "gpt-4".to_string(),
                 span: syntax::Span { start: 0, end: 5 },
+                parts: vec![],
             }),
         };
         let entry = record(&expr, &env).expect("should have provenance entry");
@@ -128,6 +130,7 @@ mod tests {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "analyze {data}".to_string(),
                 span: syntax::Span { start: 0, end: 14 },
+                parts: vec![],
             }),
             principal: None,
         };

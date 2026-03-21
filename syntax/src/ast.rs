@@ -84,6 +84,19 @@ pub struct Ident {
 pub struct LitStr {
     pub value: String,
     pub span: Span,
+    /// Parsed interpolation parts. Empty for non-interpolated strings.
+    pub parts: Vec<StringPart>,
+}
+
+/// A segment of an interpolated string.
+#[derive(Debug, Clone)]
+pub enum StringPart {
+    /// Plain text.
+    Literal(String),
+    /// `{expr}` — a HADL expression to evaluate.
+    HadlExpr(Box<Expr>),
+    /// `` `code` `` — a JavaScript expression to evaluate.
+    JsExpr(String),
 }
 
 // ---------------------------------------------------------------------------

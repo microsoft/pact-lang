@@ -34,6 +34,23 @@ pub fn parse_program(source: &str) -> Result<Program, String> {
     Ok(Program { pragmas, declarations })
 }
 
+/// Parse a standalone HADL expression (for string interpolation).
+pub fn parse_expr(source: &str) -> Result<Expr, String> {
+    let pairs = HadlParser::parse(Rule::expr_entry, source)
+        .map_err(|e| format!("{e}"))?;
+
+    for pair in pairs {
+        if pair.as_rule() == Rule::expr_entry {
+            for inner in pair.into_inner() {
+                if inner.as_rule() == Rule::expr {
+                    return build_expr(inner);
+                }
+            }
+        }
+    }
+    Err("No expression found".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Pragmas
 // ---------------------------------------------------------------------------
@@ -508,7 +525,66 @@ fn build_string(pair: pest::iterators::Pair<Rule>) -> Result<LitStr, String> {
         .replace("\\t", "\t")
         .replace("\\\\", "\\")
         .replace("\\\"", "\"");
-    Ok(LitStr { value, span })
+
+    // Parse interpolation parts: {hadl_expr} and `js_expr`
+    let parts = parse_string_parts(&value)?;
+
+    Ok(LitStr { value, span, parts })
+}
+
+/// Parse a string into interpolation parts.
+/// `{expr}` → HadlExpr, `` `code` `` → JsExpr, everything else → Literal.
+fn parse_string_parts(s: &str) -> Result<Vec<StringPart>, String> {
+    let mut parts = Vec::new();
+    let mut literal = String::new();
+    let mut chars = s.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => {
+                // Flush literal
+                if !literal.is_empty() {
+                    parts.push(StringPart::Literal(std::mem::take(&mut literal)));
+                }
+                // Collect until matching '}'
+                let mut depth = 1;
+                let mut expr_str = String::new();
+                for c in chars.by_ref() {
+                    if c == '{' { depth += 1; }
+                    if c == '}' { depth -= 1; if depth == 0 { break; } }
+                    expr_str.push(c);
+                }
+                if depth != 0 {
+                    return Err("Unclosed { in string interpolation".to_string());
+                }
+                // Parse as HADL expression
+                let expr = parse_expr(&expr_str)
+                    .map_err(|e| format!("Invalid expression in {{{}}}:  {}", expr_str, e))?;
+                parts.push(StringPart::HadlExpr(Box::new(expr)));
+            }
+            '`' => {
+                // Flush literal
+                if !literal.is_empty() {
+                    parts.push(StringPart::Literal(std::mem::take(&mut literal)));
+                }
+                // Collect until matching '`'
+                let mut js_str = String::new();
+                for c in chars.by_ref() {
+                    if c == '`' { break; }
+                    js_str.push(c);
+                }
+                parts.push(StringPart::JsExpr(js_str));
+            }
+            _ => literal.push(ch),
+        }
+    }
+
+    // Flush remaining literal
+    if !literal.is_empty() {
+        parts.push(StringPart::Literal(literal));
+    }
+
+    Ok(parts)
 }
 
 // ---------------------------------------------------------------------------

@@ -14,6 +14,9 @@ NEWLINE    = _{ "\n" }
 
 program = { SOI ~ NEWLINE* ~ (pragma ~ NEWLINE*)* ~ (declaration ~ NEWLINE*)* ~ EOI }
 
+// Standalone expression entry point (for string interpolation parsing)
+expr_entry = { SOI ~ expr ~ EOI }
+
 pragma        = { "@" ~ pragma_kind }
 pragma_kind   = { pragma_policy | pragma_retries }
 pragma_policy = { "policy" ~ string_lit }

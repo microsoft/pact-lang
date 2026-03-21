@@ -1257,3 +1257,77 @@ async fn schema_corner_for_loop_over_schema_array() {
 ", vec!["".to_string(), "".to_string(), "".to_string()]).await;
     assert!(result.is_ok(), "For loop over schema array should work: {:?}", result);
 }
+
+// ─── Rich string interpolation ────────────────────────────────────────
+
+#[tokio::test]
+async fn interp_field_access() {
+    let result = run_ok(
+"workflow f() -> String {
+    let person = { name = \"Alice\", age = 30 }
+    user \"Hello {person.name}!\"
+}
+", vec!["input".to_string()]).await;
+    // The user prompt should contain "Hello Alice!"
+    // But we can only verify the return value (user's input)
+    assert_eq!(result, JsonValue::String("input".into()));
+}
+
+#[tokio::test]
+async fn interp_index_access() {
+    let result = run_ok(
+"workflow f() -> String {
+    let items = [\"first\", \"second\", \"third\"]
+    user \"Item: {items[0]}\"
+}
+", vec!["ok".to_string()]).await;
+    assert_eq!(result, JsonValue::String("ok".into()));
+}
+
+#[tokio::test]
+async fn interp_js_backtick() {
+    let result = run_ok(
+"workflow f() -> String {
+    let x: Size = js 10
+    user \"Result: `x * 2`\"
+}
+", vec!["ok".to_string()]).await;
+    assert_eq!(result, JsonValue::String("ok".into()));
+}
+
+#[tokio::test]
+async fn interp_tool_with_field_access() {
+    // Tool prompt with {record.field} interpolation
+    let result = run_ok(
+"workflow f() -> String {
+    let config = { model = \"gpt-4\", temp = 0 }
+    let r: String = tool \"Use model {config.model}\"
+    r
+}
+", vec![]).await;
+    // Without copilot, returns placeholder containing the interpolated prompt
+    let s = result.as_str().unwrap();
+    assert!(s.contains("gpt-4"), "Expected 'gpt-4' in tool result, got: {s}");
+}
+
+#[tokio::test]
+async fn interp_nested_field() {
+    let result = run_ok(
+"workflow f() -> String {
+    let data = { person = { profile = { name = \"Bob\" } } }
+    user \"Name: {data.person.profile.name}\"
+}
+", vec!["ok".to_string()]).await;
+    assert_eq!(result, JsonValue::String("ok".into()));
+}
+
+#[tokio::test]
+async fn interp_mixed_hadl_and_js() {
+    let result = run_ok(
+"workflow f() -> String {
+    let person = { name = \"Eve\", age = 25 }
+    user \"Hi {person.name}, double age: `25 * 2`\"
+}
+", vec!["ok".to_string()]).await;
+    assert_eq!(result, JsonValue::String("ok".into()));
+}

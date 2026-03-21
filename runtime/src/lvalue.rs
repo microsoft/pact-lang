@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn collect_lvalue_path_invalid_target() {
         use syntax::{LitStr, Span};
-        let expr = Expr::StringLit(LitStr { value: "not valid".into(), span: Span::dummy() });
+        let expr = Expr::StringLit(LitStr { value: "not valid".into(), span: Span::dummy(), parts: vec![] });
         let err = collect_lvalue_path(&expr).unwrap_err();
         assert_eq!(err, LvalueError::InvalidTarget);
     }

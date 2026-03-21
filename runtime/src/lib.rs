@@ -331,7 +331,7 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- Prompts ---
             Expr::User(prompt) => {
-                let msg = Self::interpolate_prompt(prompt, &self.env);
+                let msg = self.eval_prompt(prompt).await?;
                 self.emit(RuntimeEvent::UserPrompt(msg.clone()));
                 let input = self.ctx.input_provider.prompt(&msg).await
                     .map_err(InterpreterError::Runtime)?;
@@ -340,7 +340,7 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(val)
             }
             Expr::Tool { prompt, principal } => {
-                let desc = Self::interpolate_prompt(prompt, &self.env);
+                let desc = self.eval_prompt(prompt).await?;
                 let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("tool");
                 self.check_policy(name, &desc)?;
                 self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
@@ -354,7 +354,7 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(result)
             }
             Expr::Agent { prompt, principal } => {
-                let instruction = Self::interpolate_prompt(prompt, &self.env);
+                let instruction = self.eval_prompt(prompt).await?;
                 let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("agent");
                 self.check_policy(name, &instruction)?;
                 self.emit(RuntimeEvent::ToolExecuting(instruction.clone()));
@@ -635,10 +635,39 @@ impl<I: InputProvider> Interpreter<I> {
     // String interpolation
     // -----------------------------------------------------------------------
 
-    /// Interpolate `{var}` references in a prompt string.
-    fn interpolate_prompt(prompt: &Prompt, env: &impl interpolation::VarLookup) -> String {
+    /// Evaluate a prompt's string parts, producing the interpolated string.
+    /// Handles {hadl_expr} and `js_expr` interpolation.
+    async fn eval_prompt(&mut self, prompt: &Prompt) -> Result<String, InterpreterError> {
         match prompt {
-            Prompt::Lit(lit) => interpolation::interpolate(&lit.value, env),
+            Prompt::Lit(lit) => {
+                if lit.parts.is_empty() {
+                    // No interpolation parts — use the raw value
+                    return Ok(lit.value.clone());
+                }
+                let mut result = String::new();
+                for part in &lit.parts {
+                    match part {
+                        StringPart::Literal(s) => result.push_str(s),
+                        StringPart::HadlExpr(expr) => {
+                            let val = self.eval(expr).await?;
+                            match &val {
+                                JsonValue::String(s) => result.push_str(s),
+                                other => result.push_str(&other.to_string()),
+                            }
+                        }
+                        StringPart::JsExpr(code) => {
+                            let env_map = self.env.to_var_map();
+                            let val = self.js.eval(code, &env_map)
+                                .map_err(InterpreterError::JsError)?;
+                            match &val {
+                                JsonValue::String(s) => result.push_str(s),
+                                other => result.push_str(&other.to_string()),
+                            }
+                        }
+                    }
+                }
+                Ok(result)
+            }
         }
     }
 }
