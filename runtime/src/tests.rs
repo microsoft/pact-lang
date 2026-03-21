@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 
-use types::{RuntimeError, RuntimeEvent, Value};
+use types::{RuntimeError, RuntimeEvent};
 
 use super::*;
 
