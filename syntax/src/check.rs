@@ -423,6 +423,12 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
                     let body_ty = infer(env, body)?;
                     Ok(Type::Array(Box::new(body_ty)))
                 }
+                // Schema-typed collections defer element type to runtime
+                Type::Schema => {
+                    env.bind(&item.name, Type::Schema, false);
+                    let body_ty = infer(env, body)?;
+                    Ok(Type::Array(Box::new(body_ty)))
+                }
                 other => Err(TypeError::NotAnArray {
                     found: other.to_string(),
                     span: span_of(collection),
@@ -524,6 +530,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             check(env, index, &Type::Size)?;
             match base_ty {
                 Type::Array(elem_ty) => Ok(*elem_ty),
+                Type::Schema => Ok(Type::Schema),
                 other => Err(TypeError::NotAnArray {
                     found: other.to_string(),
                     span: span_of(base),
@@ -605,6 +612,11 @@ pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), Type
                 } else {
                     infer(env, body)?;
                 }
+                return Ok(());
+            }
+            Type::Schema => {
+                env.bind(&item.name, Type::Schema, false);
+                infer(env, body)?;
                 return Ok(());
             }
             other => {

@@ -1126,3 +1126,134 @@ async fn e2e_nested_schema_annotation() {
     assert!(result.is_ok(), "Nested schema annotation should work: {:?}", result);
     assert_eq!(result.unwrap(), JsonValue::Number(7.into()));
 }
+
+// ─── Schema corner cases ──────────────────────────────────────────────
+
+#[tokio::test]
+async fn schema_corner_forward_reference_fails() {
+    // Case 1: Schema used before definition — should fail
+    let result = run(
+"workflow f() -> Size {
+    let data: my_schema = { x = 1 }
+    let my_schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
+    data.x
+}
+", vec![]).await;
+    assert!(result.is_err(), "Forward schema reference should fail");
+}
+
+#[tokio::test]
+async fn schema_corner_array_schema() {
+    // Case 2: Array schema — Schema should support index access
+    let result = run(
+"workflow f() -> Schema {
+    let s: Schema = js { ({\"type\":\"array\",\"items\":{\"type\":\"integer\"}}) }
+    let nums: s = [1, 2, 3]
+    nums
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Array schema binding should work: {:?}", result);
+}
+
+#[tokio::test]
+async fn schema_corner_empty_object() {
+    // Case 3: Empty object schema
+    let result = run(
+"workflow f() -> Schema {
+    let s: Schema = js { ({\"type\":\"object\",\"properties\":{}}) }
+    let val: s = { x = 1 }
+    val
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Empty schema should accept any record: {:?}", result);
+}
+
+#[tokio::test]
+async fn schema_corner_nested_objects() {
+    // Case 4: Nested object schema with chained field access
+    let result = run(
+"workflow f() -> Schema {
+    let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"addr\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}}) }
+    let p: s = { addr = { city = \"NYC\" } }
+    p.addr.city
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Nested schema field access should work: {:?}", result);
+}
+
+#[tokio::test]
+async fn schema_corner_equality_comparison() {
+    // Case 5: Equality on schema-typed values
+    let result = run(
+"workflow f() -> Bool {
+    let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
+    let a: s = { x = 1 }
+    let b: s = { x = 1 }
+    a == b
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Schema value comparison should work: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::Bool(true));
+}
+
+#[tokio::test]
+async fn schema_corner_shadowing() {
+    // Case 6: Schema variable shadowing — second schema wins
+    let result = run(
+"workflow f() -> String {
+    let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
+    let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"string\"}}}) }
+    let val: s = { y = \"hello\" }
+    val.y
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Schema shadowing should use latest: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::String("hello".into()));
+}
+
+#[tokio::test]
+async fn schema_corner_non_object_string() {
+    // Case 7: Non-object schema (string type)
+    let result = run(
+"workflow f() -> String {
+    let s: Schema = js { ({\"type\":\"string\"}) }
+    let val: s = \"hello\"
+    val
+}
+", vec![]).await;
+    assert!(result.is_ok(), "String schema should work: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::String("hello".into()));
+}
+
+#[tokio::test]
+async fn schema_corner_while_condition() {
+    // Case 10: Schema-typed var used as while condition
+    let result = run(
+"workflow f() -> Bool {
+    let s: Schema = js { ({\"type\":\"boolean\"}) }
+    var flag: s = true
+    while (flag) {
+        flag = false
+    }
+    flag
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Schema bool in while should work: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::Bool(false));
+}
+
+#[tokio::test]
+async fn schema_corner_for_loop_over_schema_array() {
+    // Case 9: Schema array used in for loop
+    let result = run(
+"workflow f() -> Schema {
+    let s: Schema = js { ({\"type\":\"array\",\"items\":{\"type\":\"integer\"}}) }
+    let nums: s = [1, 2, 3]
+    for n in nums {
+        user \"{n}\"
+    }
+    nums
+}
+", vec!["".to_string(), "".to_string(), "".to_string()]).await;
+    assert!(result.is_ok(), "For loop over schema array should work: {:?}", result);
+}
