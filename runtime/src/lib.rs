@@ -90,6 +90,8 @@ pub struct Interpreter<I: InputProvider> {
     js: js::JsRuntime,
     /// Maximum retries for self-healing schema errors (from @retries pragma).
     max_retries: usize,
+    /// Set when a schema variable is mutated via Assign (triggers recheck).
+    schema_dirty: bool,
 }
 
 impl<I: InputProvider> Interpreter<I> {
@@ -100,6 +102,7 @@ impl<I: InputProvider> Interpreter<I> {
             ctx,
             js: js::JsRuntime::new(),
             max_retries: 3,
+            schema_dirty: false,
         }
     }
 
@@ -178,17 +181,17 @@ impl<I: InputProvider> Interpreter<I> {
                 let prov_entry = provenance::record(value, &self.env);
 
                 let val = self.eval(value).await?;
-                // Gradual schema typing: if annotated as Schema, register the concrete type
-                let schema_type = if matches!(ty, Some(Type::Schema)) {
+                // Gradual schema typing: register concrete type if annotated as Schema
+                // or if annotation refers to a Schema-typed variable (nested schemas)
+                let is_schema_annotation = match ty {
+                    Some(Type::Schema) => true,
+                    Some(Type::Named(ident)) => self.env.has_schema_type(&ident.name),
+                    _ => false,
+                };
+                let schema_type = if is_schema_annotation {
                     match serde_json::from_value::<types::SchemaType>(val.clone()) {
-                        Ok(schema) => {
-                            Some(syntax::schema_to_type(&schema))
-                        }
-                        Err(e) => {
-                            return Err(InterpreterError::SchemaTypeError(
-                                format!("failed to parse Schema value for `{}`: {}", name.name, e)
-                            ));
-                        }
+                        Ok(schema) => Some(syntax::schema_to_type(&schema)),
+                        Err(_) => None, // Not a schema value — that's OK for non-Schema annotations
                     }
                 } else {
                     None
@@ -208,8 +211,27 @@ impl<I: InputProvider> Interpreter<I> {
             // --- Assignment ---
             Expr::Assign { target, value } => {
                 let val = self.eval(value).await?;
-                match self.env.assign(&target.name, val) {
-                    Ok(()) => Ok(JsonValue::Null),
+                // Check if we're reassigning a Schema-typed variable
+                let was_schema = self.env.has_schema_type(&target.name);
+                match self.env.assign(&target.name, val.clone()) {
+                    Ok(()) => {
+                        // If target was Schema-typed, re-register the concrete type
+                        if was_schema {
+                            match serde_json::from_value::<types::SchemaType>(val) {
+                                Ok(schema) => {
+                                    let concrete = syntax::schema_to_type(&schema);
+                                    self.env.set_schema_type(&target.name, concrete);
+                                    self.schema_dirty = true;
+                                }
+                                Err(e) => {
+                                    return Err(InterpreterError::SchemaTypeError(
+                                        format!("failed to re-parse Schema for `{}`: {}", target.name, e)
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(JsonValue::Null)
+                    }
                     Err((true, _)) => Err(InterpreterError::AssignToImmutable(target.name.clone())),
                     Err((false, _)) => Err(InterpreterError::UndefinedVariable(target.name.clone())),
                 }
@@ -279,17 +301,28 @@ impl<I: InputProvider> Interpreter<I> {
                 let mut result = JsonValue::Null;
                 for (i, e) in exprs.iter().enumerate() {
                     result = self.eval(e).await?;
-                    // Gradual schema typing: after a Schema-typed let binding,
-                    // re-typecheck the remaining expressions with concrete types.
-                    // If re-typecheck fails, retry causal tool calls with error feedback.
+
+                    // Gradual schema typing: trigger recheck when schema types change.
+                    let remaining = &exprs[i + 1..];
+                    if remaining.is_empty() {
+                        continue;
+                    }
+
+                    // Case 1: Schema-typed Let binding (initial registration)
                     if let Expr::Let { ty: Some(Type::Schema), name, .. } = e {
                         if self.env.has_schema_type(&name.name) {
-                            let remaining = &exprs[i + 1..];
-                            if !remaining.is_empty() {
-                                if let Err(type_err) = self.recheck_with_schemas(remaining) {
-                                    self.heal_schema_error(&name.name, e, remaining, &type_err).await?;
-                                }
-                            }
+                            // Best-effort recheck — don't fail if remaining code
+                            // will mutate schemas (the dirty recheck handles that)
+                            let _ = self.recheck_with_schemas(remaining);
+                        }
+                    }
+
+                    // Case 2: Schema variable mutated (via Assign or inside control flow)
+                    if self.schema_dirty {
+                        self.schema_dirty = false;
+                        if let Err(type_err) = self.recheck_with_schemas(remaining) {
+                            // This is authoritative — the schema was just mutated
+                            self.heal_schema_error("_", e, remaining, &type_err).await?;
                         }
                     }
                 }

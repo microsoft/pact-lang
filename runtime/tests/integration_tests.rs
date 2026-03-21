@@ -1044,3 +1044,85 @@ async fn e2e_schema_field_access_deferred() {
 ", vec![]).await;
     assert!(result.is_ok(), "expected success, got: {:?}", result);
 }
+
+// ─── Schema mutation edge cases ───────────────────────────────────────
+
+#[tokio::test]
+async fn e2e_schema_from_js_source() {
+    // Scenario 3: Schema from JS (not tool) — annotation-driven, source-agnostic
+    let result = run(
+"workflow f() -> Size {
+    let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
+    let val: s = { x = 42 }
+    val.x
+}
+", vec![]).await;
+    assert!(result.is_ok(), "JS-sourced schema should work: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn e2e_schema_in_for_loop_iteration() {
+    // Scenario 5: Schema in for loop — re-evaluated each iteration
+    let result = run(
+"workflow f() -> Size {
+    let items = [1, 2]
+    for item in items {
+        let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"}}}) }
+        let data: s = { v = item }
+        user \"got {data.v}\"
+    }
+    0
+}
+", vec!["".to_string(), "".to_string()]).await;
+    assert!(result.is_ok(), "Schema in for loop should work: {:?}", result);
+}
+
+#[tokio::test]
+async fn e2e_schema_assign_reregisters() {
+    // Scenario 1: Mutable schema reassignment updates schema_type
+    let result = run(
+"workflow f() -> Size {
+    var s: Schema = js { ({\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}}}) }
+    let v1: s = { a = 1 }
+    s = js { ({\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}}}) }
+    let v2: s = { b = 2 }
+    v2.b
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Schema reassignment should re-register: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::Number(2.into()));
+}
+
+#[tokio::test]
+async fn e2e_schema_dirty_after_control_flow() {
+    // Scenario 2: Schema mutated inside if body triggers recheck
+    let result = run(
+"workflow f() -> Size {
+    var s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
+    let flag = true
+    if (flag == true) {
+        s = js { ({\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"integer\"}}}) }
+    }
+    let val: s = { y = 99 }
+    val.y
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Schema mutation in if should trigger recheck: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::Number(99.into()));
+}
+
+#[tokio::test]
+async fn e2e_nested_schema_annotation() {
+    // Scenario 4: Nested schema — let x: schema_var where schema_var is itself Schema-typed
+    let result = run(
+"workflow f() -> Size {
+    let meta: Schema = js { ({\"type\":\"object\",\"properties\":{\"val\":{\"type\":\"integer\"}}}) }
+    let inner: meta = js { ({\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}}}) }
+    let data: inner = { n = 7 }
+    data.n
+}
+", vec![]).await;
+    assert!(result.is_ok(), "Nested schema annotation should work: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::Number(7.into()));
+}
