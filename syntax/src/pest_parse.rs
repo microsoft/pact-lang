@@ -553,6 +553,120 @@ workflow calc() -> Size {
     }
 
     #[test]
+    fn parse_js_block() {
+        let src = r#"
+workflow f() -> Size {
+    let x: Size = js {
+        var a = 10
+        var b = 20
+        a + b
+    }
+    x
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 1);
+        // Verify the JS code was extracted correctly
+        if let Declaration::Workflow(wf) = &program.declarations[0] {
+            let exprs = match &wf.body {
+                Expr::Seq(v) => v,
+                other => panic!("Expected Seq, got {:?}", other),
+            };
+            if let Expr::Let { value, .. } = &exprs[0] {
+                if let Expr::Js(js) = value.as_ref() {
+                    assert!(js.code.contains("var a = 10"));
+                    assert!(js.code.contains("var b = 20"));
+                    assert!(js.code.contains("a + b"));
+                } else {
+                    panic!("Expected Expr::Js");
+                }
+            } else {
+                panic!("Expected Expr::Let");
+            }
+        } else {
+            panic!("Expected Declaration::Workflow");
+        }
+    }
+
+    #[test]
+    fn parse_js_block_nested_braces() {
+        let src = r#"
+workflow f() -> String {
+    let x: String = js {
+        function greet(name) {
+            return "Hello, " + name
+        }
+        greet("world")
+    }
+    x
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 1);
+        // Verify nested braces are preserved in the JS code
+        if let Declaration::Workflow(wf) = &program.declarations[0] {
+            let exprs = match &wf.body {
+                Expr::Seq(v) => v,
+                other => panic!("Expected Seq, got {:?}", other),
+            };
+            if let Expr::Let { value, .. } = &exprs[0] {
+                if let Expr::Js(js) = value.as_ref() {
+                    assert!(
+                        js.code.contains("function greet(name) {"),
+                        "Nested opening brace missing"
+                    );
+                    assert!(js.code.contains("greet(\"world\")"));
+                } else {
+                    panic!("Expected Expr::Js");
+                }
+            } else {
+                panic!("Expected Expr::Let");
+            }
+        } else {
+            panic!("Expected Declaration::Workflow");
+        }
+    }
+
+    #[test]
+    fn parse_js_block_deeply_nested() {
+        let src = r#"
+workflow f() -> Size {
+    let x: Size = js {
+        function outer() {
+            function inner() {
+                return 42
+            }
+            return inner()
+        }
+        outer()
+    }
+    x
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 1);
+        if let Declaration::Workflow(wf) = &program.declarations[0] {
+            let exprs = match &wf.body {
+                Expr::Seq(v) => v,
+                other => panic!("Expected Seq, got {:?}", other),
+            };
+            if let Expr::Let { value, .. } = &exprs[0] {
+                if let Expr::Js(js) = value.as_ref() {
+                    assert!(js.code.contains("function inner()"));
+                    assert!(js.code.contains("return 42"));
+                    assert!(js.code.contains("outer()"));
+                } else {
+                    panic!("Expected Expr::Js");
+                }
+            } else {
+                panic!("Expected Expr::Let");
+            }
+        } else {
+            panic!("Expected Declaration::Workflow");
+        }
+    }
+
+    #[test]
     fn parse_tool_with_principal() {
         let src = r#"
 workflow demo() -> String {
