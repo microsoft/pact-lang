@@ -16,6 +16,9 @@ hadl examples/hello.hadl --tui
 
 # Run with Copilot SDK for real LLM calls
 hadl examples/hello.hadl --copilot
+
+# Run a workflow with parameters
+hadl examples/policy_demo.hadl --arg file_path="/src/main.rs"
 ```
 
 ## Examples
@@ -27,7 +30,7 @@ hadl examples/hello.hadl --copilot
 | `architect.hadl` | Meta-workflow that generates and iterates on HADL workflows |
 | `parallel.hadl` | Multiple tool calls demonstrating typed results |
 | `loop_demo.hadl` | Text transformation with mutable loop control |
-| `policy_demo.hadl` | File analysis with type definitions and tool principals (`as`) |
+| `policy_demo.hadl` | File analysis with typed params — run with `--arg file_path="/path"` |
 | `code_review.hadl` | Code review agent — reviews diff file-by-file with `for`/records |
 | `research.hadl` | Research agent — search + iterative synthesis |
 | `planner.hadl` | Task planner — subtask breakdown with approval and record updates |
