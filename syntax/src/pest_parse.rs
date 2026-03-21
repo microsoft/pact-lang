@@ -600,4 +600,835 @@ workflow demo() -> String {
         let program = parse_program(src).unwrap();
         assert_eq!(program.declarations.len(), 1);
     }
+
+    // ===================================================================
+    // Literals
+    // ===================================================================
+
+    #[test]
+    fn parse_empty_array() {
+        // Empty array
+        let src = r#"
+workflow a() -> [Size] {
+    []
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Array(elems) => assert!(elems.is_empty(), "expected empty array"),
+            other => panic!("Expected Array, got: {other:?}"),
+        }
+
+        // Non-empty array
+        let src2 = r#"
+workflow b() -> [Size] {
+    [1, 2, 3]
+}
+"#;
+        let program2 = parse_program(src2).unwrap();
+        let wf2 = match &program2.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf2.body {
+            Expr::Array(elems) => {
+                assert_eq!(elems.len(), 3);
+                for (i, elem) in elems.iter().enumerate() {
+                    match elem {
+                        Expr::SizeLit { value, .. } => assert_eq!(*value, (i as u64) + 1),
+                        other => panic!("Expected SizeLit, got: {other:?}"),
+                    }
+                }
+            }
+            other => panic!("Expected Array, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_string_escapes() {
+        let src = r#"
+workflow esc() -> String {
+    user "line1\nline2\\end\"done"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::User(Prompt::Lit(lit)) => {
+                assert!(lit.value.contains('\n'), "should contain literal newline");
+                assert!(lit.value.contains('\\'), "should contain literal backslash");
+                assert!(lit.value.contains('"'), "should contain literal quote");
+                assert_eq!(lit.value, "line1\nline2\\end\"done");
+            }
+            other => panic!("Expected User prompt, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_size_literals() {
+        let src = r#"
+workflow sizes() -> Size {
+    let a = 0
+    let b = 42
+    let c = 999999
+    c
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 4);
+                let expected = [0u64, 42, 999999];
+                for (i, exp) in expected.iter().enumerate() {
+                    match &exprs[i] {
+                        Expr::Let { value, .. } => match value.as_ref() {
+                            Expr::SizeLit { value: v, .. } => assert_eq!(v, exp),
+                            other => panic!("Expected SizeLit, got: {other:?}"),
+                        },
+                        other => panic!("Expected Let, got: {other:?}"),
+                    }
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Data structures
+    // ===================================================================
+
+    #[test]
+    fn parse_nested_record() {
+        let src = r#"
+workflow nested() -> String {
+    let data = { person = { name = "John", age = 42 }, active = true }
+    user "ok"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let let_expr = match &wf.body {
+            Expr::Seq(exprs) => &exprs[0],
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        match let_expr {
+            Expr::Let { value, .. } => match value.as_ref() {
+                Expr::Record(fields) => {
+                    assert_eq!(fields.len(), 2);
+                    assert_eq!(fields[0].name.name, "person");
+                    assert_eq!(fields[1].name.name, "active");
+                    match &fields[0].value {
+                        Expr::Record(inner) => {
+                            assert_eq!(inner.len(), 2);
+                            assert_eq!(inner[0].name.name, "name");
+                            assert_eq!(inner[1].name.name, "age");
+                        }
+                        other => panic!("Expected inner Record, got: {other:?}"),
+                    }
+                    match &fields[1].value {
+                        Expr::BoolLit { value: v, .. } => assert!(*v),
+                        other => panic!("Expected BoolLit(true), got: {other:?}"),
+                    }
+                }
+                other => panic!("Expected Record, got: {other:?}"),
+            },
+            other => panic!("Expected Let, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_record_update() {
+        let src = r#"
+workflow upd() -> String {
+    let person = { name = "John", age = 42 }
+    let updated = { person | name = "Jane" }
+    user "ok"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let updated_let = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                &exprs[1]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        match updated_let {
+            Expr::Let { value, .. } => match value.as_ref() {
+                Expr::RecordUpdate { base, updates } => {
+                    match base.as_ref() {
+                        Expr::Var(id) => assert_eq!(id.name, "person"),
+                        other => panic!("Expected Var base, got: {other:?}"),
+                    }
+                    assert_eq!(updates.len(), 1);
+                    assert_eq!(updates[0].name.name, "name");
+                    match &updates[0].value {
+                        Expr::StringLit(s) => assert_eq!(s.value, "Jane"),
+                        other => panic!("Expected StringLit, got: {other:?}"),
+                    }
+                }
+                other => panic!("Expected RecordUpdate, got: {other:?}"),
+            },
+            other => panic!("Expected Let, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_array_of_records() {
+        let src = r#"
+workflow arr_rec() -> [Size] {
+    [{ x = 1 }, { x = 2 }]
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Array(elems) => {
+                assert_eq!(elems.len(), 2);
+                for (i, elem) in elems.iter().enumerate() {
+                    match elem {
+                        Expr::Record(fields) => {
+                            assert_eq!(fields.len(), 1);
+                            assert_eq!(fields[0].name.name, "x");
+                            match &fields[0].value {
+                                Expr::SizeLit { value, .. } => {
+                                    assert_eq!(*value, (i as u64) + 1);
+                                }
+                                other => panic!("Expected SizeLit, got: {other:?}"),
+                            }
+                        }
+                        other => panic!("Expected Record, got: {other:?}"),
+                    }
+                }
+            }
+            other => panic!("Expected Array, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Operators
+    // ===================================================================
+
+    #[test]
+    fn parse_all_comparisons() {
+        let ops = [
+            ("==", "Eq"),
+            ("!=", "NotEq"),
+            ("<", "Lt"),
+            ("<=", "Le"),
+            (">", "Gt"),
+            (">=", "Ge"),
+        ];
+        for (op_str, op_name) in &ops {
+            let src = format!(
+                "workflow cmp() -> Bool {{\n    1 {} 2\n}}\n",
+                op_str
+            );
+            let program = parse_program(&src)
+                .unwrap_or_else(|e| panic!("Failed to parse '{op_str}': {e}"));
+            let wf = match &program.declarations[0] {
+                Declaration::Workflow(wf) => wf,
+                _ => panic!("Expected workflow for op '{op_str}'"),
+            };
+            let variant = match &wf.body {
+                Expr::Eq(..) => "Eq",
+                Expr::NotEq(..) => "NotEq",
+                Expr::Lt(..) => "Lt",
+                Expr::Le(..) => "Le",
+                Expr::Gt(..) => "Gt",
+                Expr::Ge(..) => "Ge",
+                other => panic!("Expected comparison for '{op_str}', got: {other:?}"),
+            };
+            assert_eq!(variant, *op_name, "Op '{op_str}' => {variant} != {op_name}");
+        }
+    }
+
+    #[test]
+    fn parse_chained_field_access() {
+        let src = r#"
+workflow chain() -> String {
+    let o = { a = { b = { c = "deep" } } }
+    o.a.b.c
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let access = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 2);
+                &exprs[1]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        // o.a.b.c => FieldAccess(FieldAccess(FieldAccess(Var(o), a), b), c)
+        match access {
+            Expr::FieldAccess { field, base } => {
+                assert_eq!(field.name, "c");
+                match base.as_ref() {
+                    Expr::FieldAccess { field, base } => {
+                        assert_eq!(field.name, "b");
+                        match base.as_ref() {
+                            Expr::FieldAccess { field, base } => {
+                                assert_eq!(field.name, "a");
+                                match base.as_ref() {
+                                    Expr::Var(v) => assert_eq!(v.name, "o"),
+                                    other => panic!("Expected Var, got: {other:?}"),
+                                }
+                            }
+                            other => panic!("Expected FieldAccess, got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected FieldAccess, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected FieldAccess, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_index_access() {
+        let src = r#"
+workflow idx() -> Size {
+    let arr = [10, 20, 30]
+    arr[0]
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let idx = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 2);
+                &exprs[1]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        match idx {
+            Expr::Index { base, index } => {
+                match base.as_ref() {
+                    Expr::Var(v) => assert_eq!(v.name, "arr"),
+                    other => panic!("Expected Var, got: {other:?}"),
+                }
+                match index.as_ref() {
+                    Expr::SizeLit { value: 0, .. } => {}
+                    other => panic!("Expected SizeLit(0), got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Index, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_field_then_index() {
+        let src = r#"
+workflow mixed() -> String {
+    let data = { items = [{ name = "a" }, { name = "b" }] }
+    data.items[0].name
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let expr = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 2);
+                &exprs[1]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        // data.items[0].name
+        match expr {
+            Expr::FieldAccess { field, base } => {
+                assert_eq!(field.name, "name");
+                match base.as_ref() {
+                    Expr::Index { base: ib, index } => {
+                        match index.as_ref() {
+                            Expr::SizeLit { value: 0, .. } => {}
+                            other => panic!("Expected SizeLit(0), got: {other:?}"),
+                        }
+                        match ib.as_ref() {
+                            Expr::FieldAccess { field, base } => {
+                                assert_eq!(field.name, "items");
+                                match base.as_ref() {
+                                    Expr::Var(v) => assert_eq!(v.name, "data"),
+                                    other => panic!("Expected Var, got: {other:?}"),
+                                }
+                            }
+                            other => panic!("Expected FieldAccess, got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected Index, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected FieldAccess, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Control flow
+    // ===================================================================
+
+    #[test]
+    fn parse_if_without_else() {
+        let src = r#"
+workflow noelse() -> String {
+    if (true) {
+        user "yes"
+    }
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::If { cond, else_body, .. } => {
+                match cond.as_ref() {
+                    Expr::BoolLit { value: true, .. } => {}
+                    other => panic!("Expected BoolLit(true), got: {other:?}"),
+                }
+                assert!(else_body.is_none(), "else_body should be None");
+            }
+            other => panic!("Expected If, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_nested_if() {
+        let src = r#"
+workflow nested_if() -> String {
+    if (true) {
+        if (false) {
+            user "inner"
+        } else {
+            user "inner else"
+        }
+    } else {
+        user "outer else"
+    }
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::If { cond, then_body, else_body } => {
+                match cond.as_ref() {
+                    Expr::BoolLit { value: true, .. } => {}
+                    other => panic!("Expected true, got: {other:?}"),
+                }
+                match then_body.as_ref() {
+                    Expr::If { cond: ic, else_body: ie, .. } => {
+                        match ic.as_ref() {
+                            Expr::BoolLit { value: false, .. } => {}
+                            other => panic!("Expected false, got: {other:?}"),
+                        }
+                        assert!(ie.is_some(), "inner else should exist");
+                    }
+                    other => panic!("Expected inner If, got: {other:?}"),
+                }
+                assert!(else_body.is_some(), "outer else should exist");
+            }
+            other => panic!("Expected If, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_while_with_comparison() {
+        let src = r#"
+workflow wloop() -> String {
+    var x = "start"
+    while (x != "done") {
+        x = tool "check status"
+    }
+    x
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let wh = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                &exprs[1]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        match wh {
+            Expr::While { cond, .. } => match cond.as_ref() {
+                Expr::NotEq(lhs, rhs) => {
+                    match lhs.as_ref() {
+                        Expr::Var(v) => assert_eq!(v.name, "x"),
+                        other => panic!("Expected Var, got: {other:?}"),
+                    }
+                    match rhs.as_ref() {
+                        Expr::StringLit(s) => assert_eq!(s.value, "done"),
+                        other => panic!("Expected StringLit, got: {other:?}"),
+                    }
+                }
+                other => panic!("Expected NotEq, got: {other:?}"),
+            },
+            other => panic!("Expected While, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_semicolons() {
+        let src = r#"
+workflow semi() -> Size {
+    let a = 1; let b = 2; a
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                match &exprs[0] {
+                    Expr::Let { name, mutable: false, .. } => assert_eq!(name.name, "a"),
+                    other => panic!("Expected let a, got: {other:?}"),
+                }
+                match &exprs[1] {
+                    Expr::Let { name, mutable: false, .. } => assert_eq!(name.name, "b"),
+                    other => panic!("Expected let b, got: {other:?}"),
+                }
+                match &exprs[2] {
+                    Expr::Var(v) => assert_eq!(v.name, "a"),
+                    other => panic!("Expected Var(a), got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Comments
+    // ===================================================================
+
+    #[test]
+    fn parse_with_comments() {
+        let src = r#"
+// This is a top-level comment
+workflow commented() -> String {
+    // This is a body comment
+    user "hello"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 1);
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        assert_eq!(wf.name.name, "commented");
+        match &wf.body {
+            Expr::User(Prompt::Lit(s)) => assert_eq!(s.value, "hello"),
+            other => panic!("Expected User, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_inline_comment() {
+        let src = r#"
+workflow inlined() -> Size {
+    let x = 42 // inline comment after let
+    x // return x
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 2);
+                match &exprs[0] {
+                    Expr::Let { name, value, .. } => {
+                        assert_eq!(name.name, "x");
+                        match value.as_ref() {
+                            Expr::SizeLit { value: 42, .. } => {}
+                            other => panic!("Expected SizeLit(42), got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected Let, got: {other:?}"),
+                }
+                match &exprs[1] {
+                    Expr::Var(v) => assert_eq!(v.name, "x"),
+                    other => panic!("Expected Var, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Multi-workflow
+    // ===================================================================
+
+    #[test]
+    fn parse_multiple_workflows() {
+        let src = r#"
+workflow first() -> String {
+    user "I am first"
+}
+
+workflow second() -> Size {
+    42
+}
+
+workflow third(x: Bool) -> String {
+    if (x) { user "yes" } else { user "no" }
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 3);
+        let names: Vec<&str> = program
+            .declarations
+            .iter()
+            .map(|d| match d {
+                Declaration::Workflow(wf) => wf.name.name.as_str(),
+                _ => panic!("Expected workflow"),
+            })
+            .collect();
+        assert_eq!(names, vec!["first", "second", "third"]);
+    }
+
+    #[test]
+    fn parse_type_and_workflow() {
+        let src = r#"
+type Config = { debug: Bool, count: Size }
+
+workflow run(cfg: Config) -> String {
+    if (cfg.debug) {
+        user "debug mode"
+    } else {
+        user "normal mode"
+    }
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 2);
+        match &program.declarations[0] {
+            Declaration::Type(td) => {
+                assert_eq!(td.name.name, "Config");
+                match &td.ty {
+                    Type::Record(fields) => {
+                        assert_eq!(fields.len(), 2);
+                        assert_eq!(fields[0].name.name, "debug");
+                        assert_eq!(fields[1].name.name, "count");
+                    }
+                    other => panic!("Expected Record type, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Type declaration, got: {other:?}"),
+        }
+        match &program.declarations[1] {
+            Declaration::Workflow(wf) => {
+                assert_eq!(wf.name.name, "run");
+                assert_eq!(wf.params.len(), 1);
+                assert_eq!(wf.params[0].name.name, "cfg");
+            }
+            other => panic!("Expected Workflow, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Prompts
+    // ===================================================================
+
+    #[test]
+    fn parse_agent_with_principal() {
+        let src = r#"
+workflow delegate() -> String {
+    agent "do something" as "my_agent"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Agent { prompt, principal } => {
+                match prompt {
+                    Prompt::Lit(s) => assert_eq!(s.value, "do something"),
+                }
+                let p = principal.as_ref().expect("should have principal");
+                assert_eq!(p.value, "my_agent");
+            }
+            other => panic!("Expected Agent, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_string_interpolation() {
+        let src = r#"
+workflow greet() -> String {
+    let name = "Alice"
+    let age = 30
+    user "Hello {name}, you are {age}"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let user_expr = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                &exprs[2]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        match user_expr {
+            Expr::User(Prompt::Lit(s)) => {
+                assert_eq!(s.value, "Hello {name}, you are {age}");
+                assert!(s.value.contains("{name}"));
+                assert!(s.value.contains("{age}"));
+            }
+            other => panic!("Expected User prompt, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Edge cases
+    // ===================================================================
+
+    #[test]
+    fn parse_empty_program() {
+        let program = parse_program("").unwrap();
+        assert!(program.pragmas.is_empty());
+        assert!(program.declarations.is_empty());
+    }
+
+    #[test]
+    fn parse_mutable_var_and_assign() {
+        let src = r#"
+workflow mutate() -> Size {
+    var x = 1
+    x = 2
+    x
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                // var x = 1
+                match &exprs[0] {
+                    Expr::Let { name, mutable, value, .. } => {
+                        assert_eq!(name.name, "x");
+                        assert!(*mutable, "should be mutable (var)");
+                        match value.as_ref() {
+                            Expr::SizeLit { value: 1, .. } => {}
+                            other => panic!("Expected SizeLit(1), got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected Let, got: {other:?}"),
+                }
+                // x = 2
+                match &exprs[1] {
+                    Expr::Assign { target, value } => {
+                        assert_eq!(target.name, "x");
+                        match value.as_ref() {
+                            Expr::SizeLit { value: 2, .. } => {}
+                            other => panic!("Expected SizeLit(2), got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected Assign, got: {other:?}"),
+                }
+                // x
+                match &exprs[2] {
+                    Expr::Var(v) => assert_eq!(v.name, "x"),
+                    other => panic!("Expected Var, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    // ===================================================================
+    // Error cases (should fail to parse)
+    // ===================================================================
+
+    #[test]
+    fn parse_error_reserved_word_as_ident() {
+        // "if" is reserved and cannot be used as a variable name
+        let src = r#"
+workflow bad() -> Size {
+    let if = 1
+    if
+}
+"#;
+        assert!(
+            parse_program(src).is_err(),
+            "Using reserved word 'if' as identifier should fail"
+        );
+
+        // "while" is also reserved
+        let src2 = r#"
+workflow bad2() -> Size {
+    let while = 1
+    while
+}
+"#;
+        assert!(
+            parse_program(src2).is_err(),
+            "Using reserved word 'while' as identifier should fail"
+        );
+
+        // "let" is also reserved
+        let src3 = r#"
+workflow bad3() -> Size {
+    let let = 1
+    let
+}
+"#;
+        assert!(
+            parse_program(src3).is_err(),
+            "Using reserved word 'let' as identifier should fail"
+        );
+    }
 }
