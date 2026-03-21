@@ -335,9 +335,17 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
 }
 
 fn build_js_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
-    let code_pair = first_inner(pair)?;
-    let span = span_of(&code_pair);
-    let code = code_pair.as_str().trim().to_string();
+    let inner = first_inner(pair)?;
+    let span = span_of(&inner);
+    let code = match inner.as_rule() {
+        Rule::js_block => {
+            // Strip outer braces, trim whitespace
+            let raw = inner.as_str();
+            raw[1..raw.len() - 1].trim().to_string()
+        }
+        Rule::js_inline => inner.as_str().trim().to_string(),
+        _ => return Err(format!("Unexpected js rule: {:?}", inner.as_rule())),
+    };
     Ok(Expr::Js(JsExpr { code, span }))
 }
 

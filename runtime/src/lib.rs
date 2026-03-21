@@ -420,6 +420,23 @@ impl<I: InputProvider> Interpreter<I> {
         let result = self.js_context.eval(boa_engine::Source::from_bytes(code))
             .map_err(|e| InterpreterError::JsError(format!("js `{}`: {}", code, e)))?;
 
+        // Write back mutable HADL variables that may have been modified in JS
+        let mutable_vars: Vec<String> = self.env.iter()
+            .filter(|(_, (_, mutable))| *mutable)
+            .map(|(name, _)| name.clone())
+            .collect();
+
+        for name in mutable_vars {
+            let js_val = self.js_context.eval(
+                boa_engine::Source::from_bytes(&name)
+            );
+            if let Ok(val) = js_val {
+                if let Ok(json_val) = js_to_json(&val, &mut self.js_context) {
+                    self.env.insert(name, (json_val, true));
+                }
+            }
+        }
+
         js_to_json(&result, &mut self.js_context)
     }
 }
@@ -991,5 +1008,33 @@ mod tests {
         let result = interp.run(&prog).await.unwrap();
         // JS numbers may be returned as integer or float representation
         assert_eq!(result.as_f64().unwrap(), 5.0);
+    }
+
+    #[tokio::test]
+    async fn js_writeback_mutable() {
+        let prog = parse_program(r#"
+            workflow f() -> Size {
+                var x: Size = 5
+                let _: Size = js x = 10
+                x
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::from(10));
+    }
+
+    #[tokio::test]
+    async fn js_writeback_immutable_unchanged() {
+        let prog = parse_program(r#"
+            workflow f() -> Size {
+                let x: Size = 5
+                let _: Size = js x = 99
+                x
+            }
+        "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        assert_eq!(result, JsonValue::from(5));
     }
 }

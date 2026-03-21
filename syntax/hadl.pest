@@ -111,8 +111,10 @@ prompt     = { string_lit }
 
 // --- JavaScript interop ---
 
-js_expr = { "js" ~ js_code }
-js_code = @{ (!NEWLINE ~ !";" ~ ANY)+ }
+js_expr = { "js" ~ (js_block | js_inline) }
+js_block = @{ "{" ~ js_block_inner ~ "}" }
+js_block_inner = @{ (js_block | !("}" ) ~ ANY)* }
+js_inline = @{ (!NEWLINE ~ !";" ~ ANY)+ }
 
 // --- Data constructors ---
 
