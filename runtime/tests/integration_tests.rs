@@ -976,3 +976,46 @@ workflow analyze(file_path: String) -> Analysis {
     let s = result.as_str().unwrap();
     assert!(s.contains("/src/main.rs"));
 }
+
+// ─── Gradual schema typing ────────────────────────────────────────────
+
+#[tokio::test]
+async fn e2e_schema_to_type_conversion() {
+    // Test that schema_to_type correctly converts SchemaType to Type
+    use types::SchemaType;
+    let schema = SchemaType::Object {
+        properties: {
+            let mut m = std::collections::HashMap::new();
+            m.insert("name".into(), SchemaType::String { min_length: None, max_length: None, pattern: None });
+            m.insert("age".into(), SchemaType::Integer { minimum: None, maximum: None });
+            m
+        },
+        required: vec!["name".into()],
+    };
+    let ty = typecheck::schema_to_type(&schema);
+    // Should be a Record with name: String and age: Size
+    match ty {
+        syntax::Type::Record(fields) => {
+            assert_eq!(fields.len(), 2);
+            assert!(fields.iter().any(|f| f.name.name == "name"));
+            assert!(fields.iter().any(|f| f.name.name == "age"));
+        }
+        _ => panic!("Expected Record type, got {:?}", ty),
+    }
+}
+
+#[tokio::test]
+async fn e2e_schema_field_access_valid() {
+    // Produce a JSON Schema via js, bind it, then access fields on a conforming value
+    // This tests the gradual typing path: Schema let → re-typecheck → field access
+    let result = run(r#"
+workflow f() -> String {
+    let schema: Schema = js { ({"type":"object","properties":{"name":{"type":"string"},"age":{"type":"integer"}}}) }
+    let person = { name = "John", age = 42 }
+    person.name
+}
+"#, vec![]).await;
+    // The static type checker sees person as Record, field access should work
+    assert!(result.is_ok(), "expected success, got: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::String("John".into()));
+}
