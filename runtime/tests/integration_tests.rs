@@ -1019,3 +1019,28 @@ workflow f() -> String {
     assert!(result.is_ok(), "expected success, got: {:?}", result);
     assert_eq!(result.unwrap(), JsonValue::String("John".into()));
 }
+
+#[tokio::test]
+async fn e2e_schema_var_as_type_annotation() {
+    let result = run(
+"workflow f() -> String {
+    let my_schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}}}) }
+    let person: my_schema = { name = \"John\", age = 42 }
+    person.name
+}
+", vec![]).await;
+    assert!(result.is_ok(), "expected success, got: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::String("John".into()));
+}
+
+#[tokio::test]
+async fn e2e_schema_field_access_deferred() {
+    let result = run(
+"workflow f() -> Schema {
+    let schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
+    let val: schema = { x = 42 }
+    val.x
+}
+", vec![]).await;
+    assert!(result.is_ok(), "expected success, got: {:?}", result);
+}

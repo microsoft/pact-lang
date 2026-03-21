@@ -147,13 +147,19 @@ pub enum TypeError {
 pub fn resolve(env: &TypeEnv, ty: &Type) -> Result<Type, TypeError> {
     match ty {
         Type::Named(ident) => {
-            let resolved = env.resolve_named(&ident.name)
-                .ok_or_else(|| TypeError::UndefinedType {
-                    name: ident.name.clone(),
-                    span: ident.span,
-                })?;
-            // Recurse in case the resolved type itself contains Named references.
-            resolve(env, resolved)
+            // First, try resolving as a type declaration
+            if let Some(resolved) = env.resolve_named(&ident.name) {
+                return resolve(env, resolved);
+            }
+            // If not a type declaration, check if it's a Schema-typed variable
+            // (gradual typing: the variable holds a schema that will be resolved at runtime)
+            if let Some((Type::Schema, _)) = env.lookup(&ident.name) {
+                return Ok(Type::Schema);
+            }
+            Err(TypeError::UndefinedType {
+                name: ident.name.clone(),
+                span: ident.span,
+            })
         }
         Type::Array(inner) => Ok(Type::Array(Box::new(resolve(env, inner)?))),
         Type::Arrow(a, r) => Ok(Type::Arrow(
@@ -191,6 +197,10 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
         (Type::Bool, Type::Bool) => true,
         (Type::Schema, Type::Schema) => true,
 
+        // Schema is the "unknown" type in gradual typing — compatible with everything.
+        // At runtime, concrete schema types will be checked.
+        (_, Type::Schema) | (Type::Schema, _) => true,
+
         // Array covariance
         (Type::Array(s), Type::Array(t)) => subtype_resolved(s, t),
 
@@ -200,8 +210,6 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
         }
 
         // Record: width + depth subtyping (set-of-fields)
-        // sub has >= fields than sup, and for each field in sup,
-        // the corresponding field in sub must be a subtype.
         (Type::Record(sub_fields), Type::Record(sup_fields)) => {
             sup_fields.iter().all(|sup_f| {
                 sub_fields.iter().any(|sub_f| {
@@ -500,6 +508,8 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
                             span: field.span,
                         })
                 }
+                // Schema-typed values have deferred structure (gradual typing)
+                Type::Schema => Ok(Type::Schema),
                 other => Err(TypeError::NotARecord {
                     found: other.to_string(),
                     span: span_of(base),

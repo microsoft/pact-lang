@@ -68,8 +68,10 @@ pub struct Interpreter<I: InputProvider> {
     /// Persistent JavaScript context for `js` expressions.
     js_context: boa_engine::Context,
     /// Schema types resolved at runtime (gradual typing).
-    /// Maps variable names to their concrete Type (from SchemaType).
+    /// Maps schema variable names to their concrete Type.
     schema_types: HashMap<String, Type>,
+    /// Type declarations from the program (for re-typechecking).
+    type_declarations: HashMap<String, Type>,
 }
 
 impl<I: InputProvider> Interpreter<I> {
@@ -80,6 +82,7 @@ impl<I: InputProvider> Interpreter<I> {
             ctx,
             js_context: boa_engine::Context::default(),
             schema_types: HashMap::new(),
+            type_declarations: HashMap::new(),
         }
     }
 
@@ -94,6 +97,13 @@ impl<I: InputProvider> Interpreter<I> {
     /// Arguments are bound to the workflow's parameters before evaluating the body.
     /// Pass an empty map for workflows with no parameters.
     pub async fn run(&mut self, program: &Program, args: &HashMap<String, JsonValue>) -> Result<JsonValue, InterpreterError> {
+        // Collect type declarations for re-typechecking
+        for decl in &program.declarations {
+            if let Declaration::Type(td) = decl {
+                self.type_declarations.insert(td.name.name.clone(), td.ty.clone());
+            }
+        }
+
         // Find the first (or only) workflow
         let wf = program.declarations.iter().find_map(|d| match d {
             Declaration::Workflow(w) => Some(w),
@@ -143,9 +153,16 @@ impl<I: InputProvider> Interpreter<I> {
                 let val = self.eval(value).await?;
                 // Gradual schema typing: if annotated as Schema, register the concrete type
                 if matches!(ty, Some(Type::Schema)) {
-                    if let Ok(schema) = serde_json::from_value::<types::SchemaType>(val.clone()) {
-                        let concrete_type = typecheck::schema_to_type(&schema);
-                        self.schema_types.insert(name.name.clone(), concrete_type);
+                    match serde_json::from_value::<types::SchemaType>(val.clone()) {
+                        Ok(schema) => {
+                            let concrete_type = typecheck::schema_to_type(&schema);
+                            self.schema_types.insert(name.name.clone(), concrete_type);
+                        }
+                        Err(e) => {
+                            return Err(InterpreterError::SchemaTypeError(
+                                format!("failed to parse Schema value for `{}`: {}", name.name, e)
+                            ));
+                        }
                     }
                 }
                 self.env.insert(name.name.clone(), (val, *mutable));
@@ -438,14 +455,25 @@ impl<I: InputProvider> Interpreter<I> {
 
         // Bind all current variables into the type environment
         for (name, (value, mutable)) in &self.env {
-            // If this variable has a resolved schema type, use that
-            let ty = if let Some(concrete) = self.schema_types.get(name) {
-                concrete.clone()
+            let ty = if self.schema_types.contains_key(name) {
+                // This variable holds a Schema value — keep it as Type::Schema
+                // so it can be used as a type annotation (gradual typing)
+                Type::Schema
             } else {
-                // Infer type from the current JSON value
                 json_to_type(value)
             };
             env.bind(name, ty, *mutable);
+        }
+
+        // Also register resolved schema types as type declarations
+        // so `let val: schema_var = ...` resolves the named type
+        for (name, concrete_ty) in &self.schema_types {
+            env.declare_type(name, concrete_ty.clone());
+        }
+
+        // Include program type declarations (type Foo = { ... })
+        for (name, ty) in &self.type_declarations {
+            env.declare_type(name, ty.clone());
         }
 
         // Type-check the remaining expressions
