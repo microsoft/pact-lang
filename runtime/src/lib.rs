@@ -85,13 +85,29 @@ impl<I: InputProvider> Interpreter<I> {
         }
     }
 
-    /// Run a full program: evaluate the first workflow with no arguments.
-    pub async fn run(&mut self, program: &Program) -> Result<JsonValue, InterpreterError> {
+    /// Run a full program: evaluate the first workflow.
+    ///
+    /// Arguments are bound to the workflow's parameters before evaluating the body.
+    /// Pass an empty map for workflows with no parameters.
+    pub async fn run(&mut self, program: &Program, args: &HashMap<String, JsonValue>) -> Result<JsonValue, InterpreterError> {
         // Find the first (or only) workflow
         let wf = program.declarations.iter().find_map(|d| match d {
             Declaration::Workflow(w) => Some(w),
             _ => None,
         }).ok_or(InterpreterError::NoWorkflow)?;
+
+        // Validate and bind workflow parameters
+        for param in &wf.params {
+            let value = args.get(&param.name.name).ok_or_else(|| {
+                InterpreterError::MissingArgument(param.name.name.clone())
+            })?;
+            self.env.insert(param.name.name.clone(), (value.clone(), false));
+        }
+        for key in args.keys() {
+            if !wf.params.iter().any(|p| p.name.name == *key) {
+                return Err(InterpreterError::UnknownArgument(key.clone()));
+            }
+        }
 
         self.emit(RuntimeEvent::Started);
         self.emit(RuntimeEvent::WorkflowEntered(wf.name.name.clone()));
@@ -659,6 +675,12 @@ pub enum InterpreterError {
     #[error("JavaScript error: {0}")]
     JsError(String),
 
+    #[error("missing workflow argument: {0}")]
+    MissingArgument(String),
+
+    #[error("unknown workflow argument: {0}")]
+    UnknownArgument(String),
+
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
 }
@@ -697,7 +719,7 @@ mod tests {
     async fn eval_string_lit() {
         let prog = parse_program(r#"workflow f() -> String { "hello" }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("hello".into()));
     }
 
@@ -705,7 +727,7 @@ mod tests {
     async fn eval_size_lit() {
         let prog = parse_program(r#"workflow f() -> Size { 42 }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Number(42.into()));
     }
 
@@ -713,7 +735,7 @@ mod tests {
     async fn eval_bool_lit() {
         let prog = parse_program(r#"workflow f() -> Bool { true }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Bool(true));
     }
 
@@ -726,7 +748,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("hello".into()));
     }
 
@@ -740,7 +762,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("world".into()));
     }
 
@@ -752,7 +774,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("yes".into()));
     }
 
@@ -768,7 +790,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Number(3.into()));
     }
 
@@ -781,7 +803,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Array(vec![
             JsonValue::Number(1.into()),
             JsonValue::Number(2.into()),
@@ -797,7 +819,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result["name"], JsonValue::String("Alice".into()));
         assert_eq!(result["age"], JsonValue::Number(30.into()));
     }
@@ -811,7 +833,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("Alice".into()));
     }
 
@@ -824,7 +846,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Number(20.into()));
     }
 
@@ -834,7 +856,7 @@ mod tests {
             workflow f() -> Bool { 1 == 1 }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        assert_eq!(interp.run(&prog).await.unwrap(), JsonValue::Bool(true));
+        assert_eq!(interp.run(&prog, &HashMap::new()).await.unwrap(), JsonValue::Bool(true));
     }
 
     #[tokio::test]
@@ -845,7 +867,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec!["Alice".into()]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("Alice".into()));
     }
 
@@ -859,7 +881,7 @@ mod tests {
         "#);
         let mut interp = Interpreter::new(make_ctx(vec!["ok".into()]));
         // Just check it doesn't crash — the prompt should be "Hello world!"
-        let _ = interp.run(&prog).await.unwrap();
+        let _ = interp.run(&prog, &HashMap::new()).await.unwrap();
     }
 
     #[tokio::test]
@@ -871,7 +893,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result["name"], JsonValue::String("Bob".into()));
         assert_eq!(result["age"], JsonValue::Number(30.into()));
     }
@@ -885,7 +907,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Number(42.into()));
     }
 
@@ -895,7 +917,7 @@ mod tests {
     async fn tool_fallback_without_client() {
         let prog = parse_program(r#"workflow f() -> String { tool "do something" }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("[tool result for: do something]".into()));
     }
 
@@ -903,7 +925,7 @@ mod tests {
     async fn agent_fallback_without_client() {
         let prog = parse_program(r#"workflow f() -> String { agent "plan a trip" }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("[agent result for: plan a trip]".into()));
     }
 
@@ -916,7 +938,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("[tool result for: search for rust]".into()));
     }
 
@@ -938,7 +960,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(ctx);
-        let _ = interp.run(&prog).await.unwrap();
+        let _ = interp.run(&prog, &HashMap::new()).await.unwrap();
 
         let mut events = Vec::new();
         while let Ok(e) = rx.try_recv() {
@@ -960,7 +982,7 @@ mod tests {
         // With no policy validator, tools should execute normally
         let prog = parse_program(r#"workflow f() -> String { tool "allowed" }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_ok());
     }
 
@@ -993,7 +1015,7 @@ mod tests {
         };
         let prog = parse_program(r#"workflow f() -> String { tool "forbidden" }"#);
         let mut interp = Interpreter::new(ctx);
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::PolicyViolation(_)));
@@ -1005,7 +1027,7 @@ mod tests {
     async fn undefined_variable_error() {
         let prog = parse_program(r#"workflow f() -> String { x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(matches!(result, Err(InterpreterError::UndefinedVariable(_))));
     }
 
@@ -1019,7 +1041,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(matches!(result, Err(InterpreterError::AssignToImmutable(_))));
     }
 
@@ -1027,7 +1049,7 @@ mod tests {
     async fn no_workflow_error() {
         let prog = parse_program(r#"type Foo = { x: String }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(matches!(result, Err(InterpreterError::NoWorkflow)));
     }
 
@@ -1041,7 +1063,7 @@ mod tests {
     }
     "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         // JS numbers may be returned as integer or float representation
         assert_eq!(result.as_f64().unwrap(), 15.0);
     }
@@ -1052,7 +1074,7 @@ mod tests {
     async fn js_nan_error() {
         let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 0/0 ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::JsError(_)));
@@ -1063,7 +1085,7 @@ mod tests {
     async fn js_infinity_error() {
         let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 1/0 ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::JsError(_)));
@@ -1074,7 +1096,7 @@ mod tests {
     async fn js_negative_infinity_error() {
         let prog = parse_program(r#"workflow f() -> Size { let x: Size = js -1/0 ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::JsError(_)));
@@ -1085,7 +1107,7 @@ mod tests {
     async fn js_function_error() {
         let prog = parse_program(r#"workflow f() -> String { let x = js (function(){}) ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::JsError(_)));
@@ -1096,7 +1118,7 @@ mod tests {
     async fn js_symbol_error() {
         let prog = parse_program(r#"workflow f() -> String { let x = js Symbol("s") ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::JsError(_)));
@@ -1107,7 +1129,7 @@ mod tests {
     async fn js_syntax_error_includes_code() {
         let prog = parse_program(r#"workflow f() -> Size { let x: Size = js @@@ ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, InterpreterError::JsError(_)));
@@ -1119,7 +1141,7 @@ mod tests {
     async fn js_valid_number_ok() {
         let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 2 + 3 ; x }"#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         // JS numbers may be returned as integer or float representation
         assert_eq!(result.as_f64().unwrap(), 5.0);
     }
@@ -1134,7 +1156,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::from(10));
     }
 
@@ -1148,7 +1170,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::from(5));
     }
 
@@ -1164,7 +1186,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("Jane".into()));
     }
 
@@ -1178,7 +1200,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Number(42.into()));
     }
 
@@ -1192,7 +1214,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("NYC".into()));
     }
 
@@ -1206,7 +1228,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::String("z".into()));
     }
 
@@ -1220,7 +1242,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result["name"], JsonValue::String("Jane".into()));
         assert_eq!(result["age"], JsonValue::Number(30.into()));
     }
@@ -1235,7 +1257,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await.unwrap();
+        let result = interp.run(&prog, &HashMap::new()).await.unwrap();
         assert_eq!(result, JsonValue::Array(vec![
             JsonValue::Number(10.into()),
             JsonValue::Number(99.into()),
@@ -1253,7 +1275,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             InterpreterError::AssignToImmutable(name) => assert_eq!(name, "person"),
@@ -1271,7 +1293,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             InterpreterError::AssignToImmutable(name) => assert_eq!(name, "arr"),
@@ -1289,7 +1311,7 @@ mod tests {
             }
         "#);
         let mut interp = Interpreter::new(make_ctx(vec![]));
-        let result = interp.run(&prog).await;
+        let result = interp.run(&prog, &HashMap::new()).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             InterpreterError::IndexOutOfBounds(i) => assert_eq!(i, 10),

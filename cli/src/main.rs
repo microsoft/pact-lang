@@ -3,6 +3,7 @@
 //! Loads .hadl source files, parses them via pest, and runs them through
 //! the AST interpreter with optional TUI dashboard.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -40,6 +41,10 @@ struct Cli {
     /// Skip type checking (run program without type validation)
     #[arg(long)]
     no_typecheck: bool,
+
+    /// Workflow argument as name=value (repeatable, values parsed as JSON)
+    #[arg(long = "arg", value_name = "NAME=VALUE")]
+    args: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -108,10 +113,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
+    // Parse workflow arguments from --arg flags
+    let mut workflow_args = HashMap::new();
+    for arg_str in &cli.args {
+        let (name, value_str) = arg_str.split_once('=')
+            .ok_or_else(|| format!("invalid --arg format '{}': expected name=value", arg_str))?;
+        let value: serde_json::Value = serde_json::from_str(value_str)
+            .unwrap_or_else(|_| serde_json::Value::String(value_str.to_string()));
+        workflow_args.insert(name.to_string(), value);
+    }
+
     if cli.tui {
-        run_tui(program, policy_validator, cli.copilot).await
+        run_tui(program, policy_validator, cli.copilot, workflow_args).await
     } else {
-        run_headless(program, policy_validator, cli.copilot).await
+        run_headless(program, policy_validator, cli.copilot, workflow_args).await
     }
 }
 
@@ -119,6 +134,7 @@ async fn run_headless(
     program: syntax::Program,
     policy_validator: Option<Arc<CedarValidator>>,
     use_copilot: bool,
+    args: HashMap<String, serde_json::Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let copilot_client = if use_copilot {
         Some(Arc::new(CopilotClient::init(None).await
@@ -134,7 +150,7 @@ async fn run_headless(
         event_tx: None,
     };
     let mut interp = Interpreter::new(ctx);
-    let result = interp.run(&program).await?;
+    let result = interp.run(&program, &args).await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
 
     // Graceful shutdown
@@ -150,6 +166,7 @@ async fn run_tui(
     program: syntax::Program,
     policy_validator: Option<Arc<CedarValidator>>,
     use_copilot: bool,
+    args: HashMap<String, serde_json::Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, event_rx) = mpsc::unbounded_channel::<RuntimeEvent>();
     let (input_tx, input_rx) = mpsc::unbounded_channel::<String>();
@@ -195,7 +212,7 @@ async fn run_tui(
 
     // Run interpreter on main thread (AST types are !Send)
     let mut interp = Interpreter::new(ctx);
-    match interp.run(&program).await {
+    match interp.run(&program, &args).await {
         Ok(_) => {}
         Err(e) => {
             let _ = event_tx.send(RuntimeEvent::Error(e.to_string()));

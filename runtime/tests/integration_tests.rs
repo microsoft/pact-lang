@@ -6,6 +6,7 @@
 //! These replace the old codegen_tests.rs and roundtrip_tests.rs that were
 //! deleted during the pest migration.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -66,7 +67,7 @@ async fn run(src: &str, inputs: Vec<String>) -> Result<JsonValue, String> {
     }
 
     let mut interp = Interpreter::new(make_ctx(inputs));
-    interp.run(&program).await.map_err(|e| e.to_string())
+    interp.run(&program, &HashMap::new()).await.map_err(|e| e.to_string())
 }
 
 /// Run the full pipeline and assert success, returning the JSON value.
@@ -881,4 +882,97 @@ async fn e2e_js_nan_error() {
         err.contains("NaN"),
         "expected NaN error, got: {err}"
     );
+}
+
+// ─── Workflow parameters ───────────────────────────────────────────────
+
+/// Run with explicit workflow arguments.
+async fn run_with_args(
+    src: &str,
+    args: HashMap<String, JsonValue>,
+) -> Result<JsonValue, String> {
+    let program = syntax::parse_program(src).map_err(|e| e.to_string())?;
+    if let Err(errors) = typecheck::check_program(&program) {
+        return Err(errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", "));
+    }
+    let mut interp = Interpreter::new(make_ctx(vec![]));
+    interp.run(&program, &args).await.map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn e2e_workflow_with_string_param() {
+    let mut args = HashMap::new();
+    args.insert("name".into(), JsonValue::String("Alice".into()));
+    let result = run_with_args(
+        r#"workflow greet(name: String) -> String { name }"#,
+        args,
+    ).await.unwrap();
+    assert_eq!(result, JsonValue::String("Alice".into()));
+}
+
+#[tokio::test]
+async fn e2e_workflow_with_size_param() {
+    let mut args = HashMap::new();
+    args.insert("x".into(), JsonValue::Number(42.into()));
+    let result = run_with_args(
+        r#"workflow f(x: Size) -> Size { x }"#,
+        args,
+    ).await.unwrap();
+    assert_eq!(result, JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn e2e_workflow_with_multiple_params() {
+    let mut args = HashMap::new();
+    args.insert("a".into(), JsonValue::String("hello".into()));
+    args.insert("b".into(), JsonValue::Number(10.into()));
+    let result = run_with_args(
+        r#"
+workflow f(a: String, b: Size) -> String {
+    a
+}
+"#,
+        args,
+    ).await.unwrap();
+    assert_eq!(result, JsonValue::String("hello".into()));
+}
+
+#[tokio::test]
+async fn e2e_workflow_missing_arg_error() {
+    let result = run_with_args(
+        r#"workflow f(x: String) -> String { x }"#,
+        HashMap::new(),
+    ).await;
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("missing workflow argument"));
+}
+
+#[tokio::test]
+async fn e2e_workflow_unknown_arg_error() {
+    let mut args = HashMap::new();
+    args.insert("unknown".into(), JsonValue::String("oops".into()));
+    let result = run_with_args(
+        r#"workflow f() -> String { "ok" }"#,
+        args,
+    ).await;
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("unknown workflow argument"));
+}
+
+#[tokio::test]
+async fn e2e_workflow_param_used_in_interpolation() {
+    let mut args = HashMap::new();
+    args.insert("file_path".into(), JsonValue::String("/src/main.rs".into()));
+    let result = run_with_args(
+        r#"
+type Analysis = { filename: String, line_count: Size, summary: String }
+workflow analyze(file_path: String) -> Analysis {
+    tool "Analyze file at {file_path}"
+}
+"#,
+        args,
+    ).await.unwrap();
+    // Tool returns placeholder string containing the interpolated path
+    let s = result.as_str().unwrap();
+    assert!(s.contains("/src/main.rs"));
 }
