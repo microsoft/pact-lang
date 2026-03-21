@@ -67,6 +67,9 @@ pub struct Interpreter<I: InputProvider> {
     ctx: InterpreterContext<I>,
     /// Persistent JavaScript context for `js` expressions.
     js_context: boa_engine::Context,
+    /// Schema types resolved at runtime (gradual typing).
+    /// Maps variable names to their concrete Type (from SchemaType).
+    schema_types: HashMap<String, Type>,
 }
 
 impl<I: InputProvider> Interpreter<I> {
@@ -76,6 +79,7 @@ impl<I: InputProvider> Interpreter<I> {
             call_counter: 0,
             ctx,
             js_context: boa_engine::Context::default(),
+            schema_types: HashMap::new(),
         }
     }
 
@@ -135,8 +139,15 @@ impl<I: InputProvider> Interpreter<I> {
             }
 
             // --- Let / Var binding ---
-            Expr::Let { name, value, mutable, .. } => {
+            Expr::Let { name, ty, value, mutable } => {
                 let val = self.eval(value).await?;
+                // Gradual schema typing: if annotated as Schema, register the concrete type
+                if matches!(ty, Some(Type::Schema)) {
+                    if let Ok(schema) = serde_json::from_value::<types::SchemaType>(val.clone()) {
+                        let concrete_type = typecheck::schema_to_type(&schema);
+                        self.schema_types.insert(name.name.clone(), concrete_type);
+                    }
+                }
                 self.env.insert(name.name.clone(), (val, *mutable));
                 Ok(JsonValue::Null)
             }
@@ -212,8 +223,18 @@ impl<I: InputProvider> Interpreter<I> {
             // --- Sequencing ---
             Expr::Seq(exprs) => {
                 let mut result = JsonValue::Null;
-                for e in exprs {
+                for (i, e) in exprs.iter().enumerate() {
                     result = self.eval(e).await?;
+                    // Gradual schema typing: after a Schema-typed let binding,
+                    // re-typecheck the remaining expressions with concrete types
+                    if let Expr::Let { ty: Some(Type::Schema), name, .. } = e {
+                        if self.schema_types.contains_key(&name.name) {
+                            let remaining = &exprs[i + 1..];
+                            if !remaining.is_empty() {
+                                self.recheck_with_schemas(remaining)?;
+                            }
+                        }
+                    }
                 }
                 Ok(result)
             }
@@ -405,6 +426,44 @@ impl<I: InputProvider> Interpreter<I> {
     }
 
     // -----------------------------------------------------------------------
+    // Gradual schema typing
+    // -----------------------------------------------------------------------
+
+    /// Re-typecheck remaining expressions after a Schema value has been resolved.
+    ///
+    /// Builds a TypeEnv from the current interpreter state (with schema variables
+    /// mapped to their concrete record types) and checks the remaining expressions.
+    fn recheck_with_schemas(&self, remaining: &[Expr]) -> Result<(), InterpreterError> {
+        let mut env = typecheck::TypeEnv::new();
+
+        // Bind all current variables into the type environment
+        for (name, (value, mutable)) in &self.env {
+            // If this variable has a resolved schema type, use that
+            let ty = if let Some(concrete) = self.schema_types.get(name) {
+                concrete.clone()
+            } else {
+                // Infer type from the current JSON value
+                json_to_type(value)
+            };
+            env.bind(name, ty, *mutable);
+        }
+
+        // Type-check the remaining expressions
+        let remaining_expr = if remaining.len() == 1 {
+            remaining[0].clone()
+        } else {
+            Expr::Seq(remaining.to_vec())
+        };
+
+        // We don't know the expected return type here, so we just infer
+        if let Err(err) = typecheck::infer_expr(&mut env, &remaining_expr) {
+            return Err(InterpreterError::SchemaTypeError(err.to_string()));
+        }
+
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
     // String interpolation
     // -----------------------------------------------------------------------
 
@@ -454,6 +513,29 @@ fn as_bool(val: &JsonValue) -> Result<bool, InterpreterError> {
     val.as_bool().ok_or_else(|| InterpreterError::TypeMismatch(
         format!("expected bool, got {val}")
     ))
+}
+
+/// Infer a syntax::Type from a runtime JSON value (best-effort).
+fn json_to_type(val: &JsonValue) -> Type {
+    match val {
+        JsonValue::Null => Type::Unit,
+        JsonValue::Bool(_) => Type::Bool,
+        JsonValue::Number(_) => Type::Size,
+        JsonValue::String(_) => Type::String,
+        JsonValue::Array(items) => {
+            let inner = items.first().map(json_to_type).unwrap_or(Type::String);
+            Type::Array(Box::new(inner))
+        }
+        JsonValue::Object(map) => {
+            let fields = map.iter().map(|(k, v)| {
+                Field {
+                    name: Ident { name: k.clone(), span: Span::dummy() },
+                    ty: json_to_type(v),
+                }
+            }).collect();
+            Type::Record(fields)
+        }
+    }
 }
 
 async fn cmp_op<I: InputProvider>(
@@ -680,6 +762,9 @@ pub enum InterpreterError {
 
     #[error("unknown workflow argument: {0}")]
     UnknownArgument(String),
+
+    #[error("schema type error: {0}")]
+    SchemaTypeError(String),
 
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
