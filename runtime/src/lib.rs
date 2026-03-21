@@ -3,6 +3,9 @@
 //! Tree-walking evaluator over `syntax::Expr`.
 
 pub mod copilot;
+pub mod provenance;
+pub mod interpolation;
+mod js;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -59,17 +62,6 @@ pub struct InterpreterContext<I: InputProvider> {
 }
 
 /// The tree-walking AST interpreter.
-/// Provenance of a tool-generated value.
-#[derive(Debug, Clone)]
-pub struct ToolProvenance {
-    /// The original prompt sent to the tool.
-    pub prompt: String,
-    /// The principal (tool name / agent name).
-    pub principal: Option<String>,
-    /// Variables referenced in the prompt via `{var}` interpolation.
-    pub depends_on: Vec<String>,
-}
-
 pub struct Interpreter<I: InputProvider> {
     /// Variable environment: name → (value, mutable?)
     env: HashMap<String, (JsonValue, bool)>,
@@ -77,14 +69,14 @@ pub struct Interpreter<I: InputProvider> {
     call_counter: usize,
     ctx: InterpreterContext<I>,
     /// Persistent JavaScript context for `js` expressions.
-    js_context: boa_engine::Context,
+    js: js::JsRuntime,
     /// Schema types resolved at runtime (gradual typing).
     /// Maps schema variable names to their concrete Type.
     schema_types: HashMap<String, Type>,
     /// Type declarations from the program (for re-typechecking).
     type_declarations: HashMap<String, Type>,
     /// Tool call provenance: variable name → how it was produced.
-    provenance: HashMap<String, ToolProvenance>,
+    provenance: HashMap<String, provenance::ToolProvenance>,
     /// Maximum retries for self-healing schema errors (from @retries pragma).
     max_retries: usize,
 }
@@ -95,7 +87,7 @@ impl<I: InputProvider> Interpreter<I> {
             env: HashMap::new(),
             call_counter: 0,
             ctx,
-            js_context: boa_engine::Context::default(),
+            js: js::JsRuntime::new(),
             schema_types: HashMap::new(),
             type_declarations: HashMap::new(),
             provenance: HashMap::new(),
@@ -175,7 +167,7 @@ impl<I: InputProvider> Interpreter<I> {
             // --- Let / Var binding ---
             Expr::Let { name, ty, value, mutable } => {
                 // Record provenance if value is a tool/agent call
-                self.record_provenance(&name.name, value);
+                provenance::record(&mut self.provenance, &name.name, value, &self.env);
 
                 let val = self.eval(value).await?;
                 // Gradual schema typing: if annotated as Schema, register the concrete type
@@ -288,7 +280,7 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- Prompts ---
             Expr::User(prompt) => {
-                let msg = self.interpolate_prompt(prompt);
+                let msg = Self::interpolate_prompt(prompt, &self.env);
                 self.emit(RuntimeEvent::UserPrompt(msg.clone()));
                 let input = self.ctx.input_provider.prompt(&msg).await
                     .map_err(InterpreterError::Runtime)?;
@@ -297,7 +289,7 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(val)
             }
             Expr::Tool { prompt, principal } => {
-                let desc = self.interpolate_prompt(prompt);
+                let desc = Self::interpolate_prompt(prompt, &self.env);
                 let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("tool");
                 self.check_policy(name, &desc)?;
                 self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
@@ -311,7 +303,7 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(result)
             }
             Expr::Agent { prompt, principal } => {
-                let instruction = self.interpolate_prompt(prompt);
+                let instruction = Self::interpolate_prompt(prompt, &self.env);
                 let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("agent");
                 self.check_policy(name, &instruction)?;
                 self.emit(RuntimeEvent::ToolExecuting(instruction.clone()));
@@ -327,8 +319,11 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- JavaScript ---
             Expr::Js(js_expr) => {
-                let code = self.interpolate_str(&js_expr.code);
-                self.eval_js(&code)
+                let code = interpolation::interpolate(&js_expr.code, &self.env);
+                let result = self.js.eval(&code, &self.env)
+                    .map_err(InterpreterError::JsError)?;
+                self.js.writeback_mutable(&mut self.env);
+                Ok(result)
             }
 
             // --- If ---
@@ -541,7 +536,7 @@ impl<I: InputProvider> Interpreter<I> {
         let err_msg = original_err.to_string();
 
         // Get the causal chain of tool calls that contributed to this schema
-        let chain = self.causal_chain(schema_var);
+        let chain = provenance::causal_chain(&self.provenance, schema_var);
         if chain.is_empty() {
             return Err(InterpreterError::SchemaTypeError(err_msg));
         }
@@ -566,7 +561,7 @@ impl<I: InputProvider> Interpreter<I> {
 
                 // Re-invoke the tool call
                 let new_val = if let Some(client) = &self.ctx.copilot_client {
-                    let (interpolated, _) = self.interpolate_str_tracking(&retry_prompt);
+                    let (interpolated, _) = interpolation::interpolate_tracking(&retry_prompt, &self.env);
                     client.tool_call(&interpolated).await
                         .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
                 } else {
@@ -602,103 +597,14 @@ impl<I: InputProvider> Interpreter<I> {
     }
 
     // -----------------------------------------------------------------------
-    // Provenance tracking
-    // -----------------------------------------------------------------------
-
-    /// Record provenance when a tool/agent call result is bound to a variable.
-    fn record_provenance(&mut self, var_name: &str, value_expr: &Expr) {
-        let (prompt_str, principal) = match value_expr {
-            Expr::Tool { prompt, principal } => {
-                let p = principal.as_ref().map(|l| l.value.clone());
-                (Some(prompt), p)
-            }
-            Expr::Agent { prompt, principal } => {
-                let p = principal.as_ref().map(|l| l.value.clone());
-                (Some(prompt), p)
-            }
-            _ => return,
-        };
-
-        if let Some(prompt) = prompt_str {
-            let raw = match prompt {
-                Prompt::Lit(lit) => &lit.value,
-            };
-            let (_, deps) = self.interpolate_str_tracking(raw);
-            self.provenance.insert(var_name.to_string(), ToolProvenance {
-                prompt: raw.clone(),
-                principal,
-                depends_on: deps,
-            });
-        }
-    }
-
-    /// Get the causal chain of tool calls that contributed to a variable.
-    /// Returns variables ordered from most proximate to most distant cause.
-    pub fn causal_chain(&self, var_name: &str) -> Vec<String> {
-        let mut chain = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-        self.collect_causes(var_name, &mut chain, &mut visited);
-        chain
-    }
-
-    fn collect_causes(&self, var_name: &str, chain: &mut Vec<String>, visited: &mut std::collections::HashSet<String>) {
-        if !visited.insert(var_name.to_string()) {
-            return;
-        }
-        if let Some(prov) = self.provenance.get(var_name) {
-            chain.push(var_name.to_string());
-            for dep in &prov.depends_on {
-                self.collect_causes(dep, chain, visited);
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
     // String interpolation
     // -----------------------------------------------------------------------
 
     /// Interpolate `{var}` references in a prompt string.
-    fn interpolate_prompt(&self, prompt: &Prompt) -> String {
+    fn interpolate_prompt(prompt: &Prompt, env: &HashMap<String, (JsonValue, bool)>) -> String {
         match prompt {
-            Prompt::Lit(lit) => self.interpolate_str(&lit.value),
+            Prompt::Lit(lit) => interpolation::interpolate(&lit.value, env),
         }
-    }
-
-    /// Replace `{name}` patterns in a string with values from the environment.
-    fn interpolate_str(&self, s: &str) -> String {
-        self.interpolate_str_tracking(s).0
-    }
-
-    /// Interpolate and also return the list of referenced variable names.
-    fn interpolate_str_tracking(&self, s: &str) -> (String, Vec<String>) {
-        let mut result = String::new();
-        let mut referenced = Vec::new();
-        let mut chars = s.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '{' {
-                let mut var_name = String::new();
-                for c in chars.by_ref() {
-                    if c == '}' {
-                        break;
-                    }
-                    var_name.push(c);
-                }
-                referenced.push(var_name.clone());
-                if let Some((val, _)) = self.env.get(&var_name) {
-                    match val {
-                        JsonValue::String(s) => result.push_str(s),
-                        other => result.push_str(&other.to_string()),
-                    }
-                } else {
-                    result.push('{');
-                    result.push_str(&var_name);
-                    result.push('}');
-                }
-            } else {
-                result.push(ch);
-            }
-        }
-        (result, referenced)
     }
 }
 
@@ -807,120 +713,6 @@ fn set_nested(root: &mut JsonValue, path: &[ResolvedPathOp], value: JsonValue) -
     }
 }
 
-// ---------------------------------------------------------------------------
-// JavaScript evaluation via Boa
-// ---------------------------------------------------------------------------
-
-impl<I: InputProvider> Interpreter<I> {
-    /// Evaluate a JavaScript expression using the persistent Boa context
-    /// and convert the result to a JSON value.
-    fn eval_js(&mut self, code: &str) -> Result<JsonValue, InterpreterError> {
-        // Sync HADL env vars into JS global scope
-        for (name, (value, _)) in &self.env {
-            let js_val = json_to_js(value, &mut self.js_context)?;
-            self.js_context.register_global_property(
-                boa_engine::js_string!(name.as_str()),
-                js_val,
-                boa_engine::property::Attribute::all(),
-            ).map_err(|e| InterpreterError::JsError(format!("Failed to set {name}: {e}")))?;
-        }
-
-        // Evaluate the JS expression
-        let result = self.js_context.eval(boa_engine::Source::from_bytes(code))
-            .map_err(|e| InterpreterError::JsError(format!("js `{}`: {}", code, e)))?;
-
-        // Write back mutable HADL variables that may have been modified in JS
-        let mutable_vars: Vec<String> = self.env.iter()
-            .filter(|(_, (_, mutable))| *mutable)
-            .map(|(name, _)| name.clone())
-            .collect();
-
-        for name in mutable_vars {
-            let js_val = self.js_context.eval(
-                boa_engine::Source::from_bytes(&name)
-            );
-            if let Ok(val) = js_val {
-                if let Ok(json_val) = js_to_json(&val, &mut self.js_context) {
-                    self.env.insert(name, (json_val, true));
-                }
-            }
-        }
-
-        js_to_json(&result, &mut self.js_context)
-    }
-}
-
-/// Convert a serde_json::Value to a Boa JsValue.
-fn json_to_js(val: &JsonValue, ctx: &mut boa_engine::Context) -> Result<boa_engine::JsValue, InterpreterError> {
-    match val {
-        JsonValue::Null => Ok(boa_engine::JsValue::null()),
-        JsonValue::Bool(b) => Ok(boa_engine::JsValue::from(*b)),
-        JsonValue::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Ok(boa_engine::JsValue::from(i as f64))
-            } else {
-                Ok(boa_engine::JsValue::from(n.as_f64().unwrap_or(0.0)))
-            }
-        }
-        JsonValue::String(s) => Ok(boa_engine::JsValue::from(boa_engine::js_string!(s.as_str()))),
-        JsonValue::Array(arr) => {
-            let js_arr = boa_engine::object::builtins::JsArray::new(ctx);
-            for elem in arr {
-                let js_elem = json_to_js(elem, ctx)?;
-                js_arr.push(js_elem, ctx)
-                    .map_err(|e| InterpreterError::JsError(format!("Failed to push array element: {e}")))?;
-            }
-            Ok(js_arr.into())
-        }
-        JsonValue::Object(obj) => {
-            let js_obj = boa_engine::JsObject::with_null_proto();
-            for (key, val) in obj {
-                let js_val = json_to_js(val, ctx)?;
-                js_obj.set(
-                    boa_engine::property::PropertyKey::from(boa_engine::js_string!(key.as_str())),
-                    js_val,
-                    false,
-                    ctx,
-                ).map_err(|e| InterpreterError::JsError(format!("Failed to set property {key}: {e}")))?;
-            }
-            Ok(js_obj.into())
-        }
-    }
-}
-
-/// Convert a Boa JsValue to a serde_json::Value.
-fn js_to_json(val: &boa_engine::JsValue, ctx: &mut boa_engine::Context) -> Result<JsonValue, InterpreterError> {
-    if val.is_null() || val.is_undefined() {
-        Ok(JsonValue::Null)
-    } else if let Some(b) = val.as_boolean() {
-        Ok(JsonValue::Bool(b))
-    } else if let Some(n) = val.as_number() {
-        if n.is_nan() {
-            Err(InterpreterError::JsError("JavaScript returned NaN".into()))
-        } else if n.is_infinite() {
-            Err(InterpreterError::JsError("JavaScript returned Infinity".into()))
-        } else if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
-            // Integer-valued float → store as integer for HADL Size compatibility
-            Ok(JsonValue::Number((n as i64).into()))
-        } else {
-            Ok(JsonValue::Number(serde_json::Number::from_f64(n)
-                .ok_or_else(|| InterpreterError::JsError("Number conversion failed".into()))?))
-        }
-    } else if let Some(s) = val.as_string() {
-        Ok(JsonValue::String(s.to_std_string_escaped()))
-    } else if val.is_callable() {
-        Err(InterpreterError::JsError("Cannot convert JavaScript function to HADL value".into()))
-    } else if val.is_symbol() {
-        Err(InterpreterError::JsError("Cannot convert JavaScript Symbol to HADL value".into()))
-    } else if val.is_object() {
-        // Try to serialize via JSON.stringify
-        let json_opt = val.to_json(ctx)
-            .map_err(|e| InterpreterError::JsError(format!("Failed to serialize JS value: {e}")))?;
-        Ok(json_opt.unwrap_or(JsonValue::Null))
-    } else {
-        Ok(JsonValue::String(val.display().to_string()))
-    }
-}
 
 #[derive(Debug, Error)]
 pub enum InterpreterError {
