@@ -1,0 +1,884 @@
+//! End-to-end integration tests for HADL.
+//!
+//! Each test exercises the full pipeline:
+//!   parse .hadl source → typecheck → interpret → verify JSON output
+//!
+//! These replace the old codegen_tests.rs and roundtrip_tests.rs that were
+//! deleted during the pest migration.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value as JsonValue;
+
+use runtime::{InputProvider, Interpreter, InterpreterContext};
+use types::RuntimeError;
+
+// ---------------------------------------------------------------------------
+// Test infrastructure
+// ---------------------------------------------------------------------------
+
+/// Mock input provider that yields successive values from a list.
+/// Each call to `prompt` returns the next item; wraps around to "" if exhausted.
+struct MockInput {
+    responses: Vec<String>,
+    cursor: AtomicUsize,
+}
+
+impl MockInput {
+    fn new(responses: Vec<String>) -> Self {
+        Self {
+            responses,
+            cursor: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl InputProvider for MockInput {
+    async fn prompt(&self, _msg: &str) -> Result<String, RuntimeError> {
+        let idx = self.cursor.fetch_add(1, Ordering::SeqCst);
+        Ok(self.responses.get(idx).cloned().unwrap_or_default())
+    }
+}
+
+fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockInput> {
+    InterpreterContext {
+        input_provider: Arc::new(MockInput::new(inputs)),
+        copilot_client: None,
+        policy_validator: None,
+        event_tx: None,
+    }
+}
+
+/// Run the full pipeline: parse → typecheck → interpret.
+/// Returns either the resulting JSON value or an error string.
+async fn run(src: &str, inputs: Vec<String>) -> Result<JsonValue, String> {
+    let program = syntax::parse_program(src).map_err(|e| e.to_string())?;
+
+    if let Err(errors) = typecheck::check_program(&program) {
+        return Err(errors
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join(", "));
+    }
+
+    let mut interp = Interpreter::new(make_ctx(inputs));
+    interp.run(&program).await.map_err(|e| e.to_string())
+}
+
+/// Run the full pipeline and assert success, returning the JSON value.
+async fn run_ok(src: &str, inputs: Vec<String>) -> JsonValue {
+    run(src, inputs).await.expect("pipeline should succeed")
+}
+
+/// Run the pipeline and assert it fails (parse or typecheck or interpret).
+async fn run_err(src: &str, inputs: Vec<String>) -> String {
+    run(src, inputs)
+        .await
+        .expect_err("pipeline should fail")
+}
+
+// ===========================================================================
+// 1. Literals
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_string_lit() {
+    let val = run_ok(r#"workflow f() -> String { "hello" }"#, vec![]).await;
+    assert_eq!(val, JsonValue::String("hello".into()));
+}
+
+#[tokio::test]
+async fn e2e_size_lit() {
+    let val = run_ok(r#"workflow f() -> Size { 42 }"#, vec![]).await;
+    assert_eq!(val, JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn e2e_bool_lit() {
+    let val = run_ok(r#"workflow f() -> Bool { true }"#, vec![]).await;
+    assert_eq!(val, JsonValue::Bool(true));
+}
+
+#[tokio::test]
+async fn e2e_bool_false_lit() {
+    let val = run_ok(r#"workflow f() -> Bool { false }"#, vec![]).await;
+    assert_eq!(val, JsonValue::Bool(false));
+}
+
+// ===========================================================================
+// 2. Bindings
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_let_binding() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let x = "hi"
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("hi".into()));
+}
+
+#[tokio::test]
+async fn e2e_var_and_assign() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            var x: Size = 1
+            x = 2
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Number(2.into()));
+}
+
+#[tokio::test]
+async fn e2e_let_with_type_annotation() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let greeting: String = "howdy"
+            greeting
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("howdy".into()));
+}
+
+// ===========================================================================
+// 3. Control flow
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_if_else_true_branch() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            if (true) { "yes" } else { "no" }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("yes".into()));
+}
+
+#[tokio::test]
+async fn e2e_if_else_false_branch() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            if (false) { "yes" } else { "no" }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("no".into()));
+}
+
+#[tokio::test]
+async fn e2e_if_no_else() {
+    // if-without-else used for side effects; returns null when condition is false.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            var x: Size = 10
+            if (false) { x = 99 }
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Number(10.into()));
+}
+
+#[tokio::test]
+async fn e2e_if_no_else_true() {
+    // When the if-branch fires, the side-effect should take place.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            var x: Size = 10
+            if (true) { x = 42 }
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn e2e_for_loop() {
+    let val = run_ok(
+        r#"
+        workflow f() -> [Size] {
+            let items = [1, 2, 3]
+            for x in items { x }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::Array(vec![
+            JsonValue::Number(1.into()),
+            JsonValue::Number(2.into()),
+            JsonValue::Number(3.into()),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn e2e_for_loop_over_inline_array() {
+    let val = run_ok(
+        r#"
+        workflow f() -> [Bool] {
+            for b in [true, false, true] { b }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::Array(vec![
+            JsonValue::Bool(true),
+            JsonValue::Bool(false),
+            JsonValue::Bool(true),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn e2e_while_loop() {
+    // HADL's native `<` for the condition; JS for arithmetic increment.
+    // While returns null but we read `i` afterwards.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            var i: Size = 0
+            while (i < 3) {
+                i = js i + 1
+            }
+            i
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val.as_f64().unwrap(), 3.0);
+}
+
+// ===========================================================================
+// 4. Data constructors
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_array() {
+    let val = run_ok(
+        r#"
+        workflow f() -> [Size] {
+            [10, 20, 30]
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::Array(vec![
+            JsonValue::Number(10.into()),
+            JsonValue::Number(20.into()),
+            JsonValue::Number(30.into()),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn e2e_record() {
+    let val = run_ok(
+        r#"
+        workflow f() -> { name: String, age: Size } {
+            { name = "John", age = 42 }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val["name"], JsonValue::String("John".into()));
+    assert_eq!(val["age"], JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn e2e_record_update() {
+    let val = run_ok(
+        r#"
+        workflow f() -> { name: String, age: Size } {
+            let r = { name = "John", age = 42 }
+            { r | name = "Jane" }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val["name"], JsonValue::String("Jane".into()));
+    assert_eq!(val["age"], JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn e2e_field_access() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let r = { name = "Alice", age = 30 }
+            r.name
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("Alice".into()));
+}
+
+#[tokio::test]
+async fn e2e_index_access() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            let arr = [100, 200, 300]
+            arr[1]
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Number(200.into()));
+}
+
+#[tokio::test]
+async fn e2e_nested_field_access() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let outer = { inner = { value = "deep" } }
+            outer.inner.value
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("deep".into()));
+}
+
+// ===========================================================================
+// 5. User input
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_user_prompt() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            user "What is your name?"
+        }
+        "#,
+        vec!["Alice".into()],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("Alice".into()));
+}
+
+#[tokio::test]
+async fn e2e_user_prompt_multiple() {
+    // Two successive user prompts should consume successive mock inputs.
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let first = user "First?"
+            let second = user "Second?"
+            second
+        }
+        "#,
+        vec!["alpha".into(), "beta".into()],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("beta".into()));
+}
+
+// ===========================================================================
+// 6. JS interop
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_js_expression() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            let x: Size = js 2 + 3
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val.as_f64().unwrap(), 5.0);
+}
+
+#[tokio::test]
+async fn e2e_js_with_hadl_vars() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            let x: Size = 10
+            let y: Size = js x + 5
+            y
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val.as_f64().unwrap(), 15.0);
+}
+
+#[tokio::test]
+async fn e2e_js_persistence() {
+    // JS context persists across expressions: a var defined in one is visible in the next.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            let a: Size = js { var counter = 0; counter }
+            let b: Size = js { counter += 1; counter }
+            b
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val.as_f64().unwrap(), 1.0);
+}
+
+#[tokio::test]
+async fn e2e_js_string_concat() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let name = "world"
+            let greeting: String = js "Hello, " + name + "!"
+            greeting
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::String("Hello, world!".into()));
+}
+
+#[tokio::test]
+async fn e2e_js_writeback_mutable() {
+    // When JS modifies a mutable HADL variable, the change propagates back.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            var x: Size = 5
+            let _: Size = js x = 42
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::from(42));
+}
+
+#[tokio::test]
+async fn e2e_js_writeback_immutable_unchanged() {
+    // JS reassigning an immutable HADL variable does NOT propagate back.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            let x: Size = 5
+            let _: Size = js x = 99
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::from(5));
+}
+
+// ===========================================================================
+// 7. Type errors (caught at typecheck stage)
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_type_error_detected() {
+    // Workflow declares -> String but body evaluates to Size.
+    let err = run_err(r#"workflow f() -> String { 42 }"#, vec![]).await;
+    // The typecheck error should mention a type mismatch.
+    assert!(
+        err.contains("mismatch") || err.contains("subtype"),
+        "expected type mismatch error, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn e2e_tool_requires_annotation() {
+    // `let x = tool "..."` without a type annotation should fail.
+    let err = run_err(
+        r#"
+        workflow f() -> String {
+            let x = tool "do something"
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert!(
+        err.contains("annotation") || err.contains("tool"),
+        "expected annotation-required error, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn e2e_undefined_variable_type_error() {
+    let err = run_err(
+        r#"
+        workflow f() -> String {
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert!(
+        err.contains("undefined") || err.contains("variable"),
+        "expected undefined variable error, got: {err}"
+    );
+}
+
+// ===========================================================================
+// 8. Comparisons
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_equality() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Bool {
+            "a" == "a"
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Bool(true));
+}
+
+#[tokio::test]
+async fn e2e_equality_false() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Bool {
+            "a" == "b"
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Bool(false));
+}
+
+#[tokio::test]
+async fn e2e_inequality() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Bool {
+            1 != 2
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Bool(true));
+}
+
+#[tokio::test]
+async fn e2e_inequality_false() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Bool {
+            1 != 1
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Bool(false));
+}
+
+#[tokio::test]
+async fn e2e_less_than() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Bool {
+            1 < 2
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Bool(true));
+}
+
+#[tokio::test]
+async fn e2e_greater_equal() {
+    let val = run_ok(
+        r#"
+        workflow f() -> Bool {
+            5 >= 5
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Bool(true));
+}
+
+// ===========================================================================
+// 9. Sequencing & expressions as statements
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_seq_returns_last() {
+    // Seq evaluates all expressions but returns only the last value.
+    let val = run_ok(
+        r#"
+        workflow f() -> Size {
+            "ignored"
+            true
+            42
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val, JsonValue::Number(42.into()));
+}
+
+// ===========================================================================
+// 10. Custom type declarations
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_type_decl_record() {
+    let val = run_ok(
+        r#"
+        type Person = { name: String, age: Size }
+
+        workflow f() -> Person {
+            { name = "Eve", age = 25 }
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(val["name"], JsonValue::String("Eve".into()));
+    assert_eq!(val["age"], JsonValue::Number(25.into()));
+}
+
+// ===========================================================================
+// 11. Tool / agent fallback (no copilot client)
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_tool_fallback() {
+    // Without a copilot client, tool returns a deterministic placeholder.
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let result: String = tool "translate hello"
+            result
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::String("[tool result for: translate hello]".into())
+    );
+}
+
+#[tokio::test]
+async fn e2e_agent_fallback() {
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let result: String = agent "plan a trip"
+            result
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::String("[agent result for: plan a trip]".into())
+    );
+}
+
+// ===========================================================================
+// 12. String interpolation in prompts
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_tool_interpolation() {
+    // Variable values are interpolated into tool prompt strings.
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let lang = "rust"
+            let result: String = tool "search for {lang}"
+            result
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::String("[tool result for: search for rust]".into())
+    );
+}
+
+// ===========================================================================
+// 13. Composite / multi-step workflows
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_multi_step_workflow() {
+    // Combines let bindings, user input, tool calls, and control flow.
+    let val = run_ok(
+        r#"
+        workflow f() -> String {
+            let name = user "Name?"
+            let greeting: String = tool "Greet {name}"
+            greeting
+        }
+        "#,
+        vec!["Alice".into()],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::String("[tool result for: Greet Alice]".into())
+    );
+}
+
+#[tokio::test]
+async fn e2e_loop_with_user_input() {
+    // A for loop that processes multiple user inputs.
+    let val = run_ok(
+        r#"
+        workflow f() -> [String] {
+            let prompts = ["first", "second"]
+            for p in prompts {
+                user "Enter value:"
+            }
+        }
+        "#,
+        vec!["alpha".into(), "beta".into()],
+    )
+    .await;
+    assert_eq!(
+        val,
+        JsonValue::Array(vec![
+            JsonValue::String("alpha".into()),
+            JsonValue::String("beta".into()),
+        ])
+    );
+}
+
+// ===========================================================================
+// 14. Parse errors (pre-typecheck)
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_parse_error() {
+    let err = run("this is not valid hadl", vec![]).await;
+    assert!(err.is_err(), "invalid source should produce a parse error");
+}
+
+// ===========================================================================
+// 15. Runtime errors (post-typecheck)
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_index_out_of_bounds() {
+    // This passes typecheck but fails at runtime.
+    let err = run_err(
+        r#"
+        workflow f() -> Size {
+            let arr = [1, 2, 3]
+            arr[99]
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert!(
+        err.contains("out of bounds") || err.contains("index"),
+        "expected index out of bounds, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn e2e_assign_to_immutable_runtime_error() {
+    // Assigning to a `let` binding should fail at runtime (if typecheck doesn't catch it).
+    let result = run(
+        r#"
+        workflow f() -> String {
+            let x = "a"
+            x = "b"
+            x
+        }
+        "#,
+        vec![],
+    )
+    .await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn e2e_js_nan_error() {
+    let err = run_err(
+        r#"workflow f() -> Size { let x: Size = js 0/0 ; x }"#,
+        vec![],
+    )
+    .await;
+    assert!(
+        err.contains("NaN"),
+        "expected NaN error, got: {err}"
+    );
+}

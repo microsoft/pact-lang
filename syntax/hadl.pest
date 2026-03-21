@@ -93,8 +93,9 @@ let_expr = { "let" ~ ident ~ (":" ~ ty)? ~ "=" ~ expr }
 var_expr = { "var" ~ ident ~ (":" ~ ty)? ~ "=" ~ expr }
 
 // Assignment vs variable reference: both start with ident
-// If followed by "=" (not "=="), it's assignment; otherwise variable reference
-assign_or_var = { ident ~ "=" ~ !("=") ~ expr | ident }
+// If followed by postfix+ then "=" (not "=="), it's field/index assignment
+// If followed by "=" (not "=="), it's simple assignment; otherwise variable reference
+assign_or_var = { ident ~ postfix+ ~ "=" ~ !("=") ~ expr | ident ~ "=" ~ !("=") ~ expr | ident }
 
 for_expr   = { "for" ~ ident ~ "in" ~ expr ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
 while_expr = { "while" ~ "(" ~ expr ~ ")" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }

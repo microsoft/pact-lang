@@ -2071,6 +2071,7 @@ dependencies = [
  "syntax",
  "thiserror",
  "tokio",
+ "typecheck",
  "types",
 ]
 

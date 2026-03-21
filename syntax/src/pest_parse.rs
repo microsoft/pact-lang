@@ -401,11 +401,65 @@ fn build_array_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
 }
 
 fn build_assign_or_var(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
-    let mut inner = pair.into_inner();
-    let ident_pair = next_pair(&mut inner, "ident")?;
+    let mut inner = pair.into_inner().peekable();
+    let ident_pair = next_pair_from(&mut inner, "ident")?;
     let ident = build_ident(ident_pair)?;
 
-    if let Some(value_pair) = inner.next() {
+    // Collect any postfix operators (present for field/index assignment)
+    let mut postfixes = Vec::new();
+    while inner.peek().map(|p| p.as_rule()) == Some(Rule::postfix) {
+        postfixes.push(inner.next().unwrap());
+    }
+
+    if !postfixes.is_empty() {
+        // Field/index assignment: ident ~ postfix+ ~ "=" ~ expr
+        let value_pair = next_pair_from(&mut inner, "assignment value")?;
+        let value = build_expr(value_pair)?;
+
+        // Build intermediate access chain from all-but-last postfix,
+        // then use the last postfix to determine FieldAssign vs IndexAssign.
+        let mut base = Expr::Var(ident);
+        let last_idx = postfixes.len() - 1;
+        for (i, postfix) in postfixes.into_iter().enumerate() {
+            let op = first_inner(postfix)?;
+            if i < last_idx {
+                // Intermediate postfix → read access
+                match op.as_rule() {
+                    Rule::field_access => {
+                        let field = build_ident(first_inner(op)?)?;
+                        base = Expr::FieldAccess { base: Box::new(base), field };
+                    }
+                    Rule::index_access => {
+                        let index = build_expr(first_inner(op)?)?;
+                        base = Expr::Index { base: Box::new(base), index: Box::new(index) };
+                    }
+                    _ => return Err(format!("Unknown postfix: {:?}", op.as_rule())),
+                }
+            } else {
+                // Last postfix → assignment
+                match op.as_rule() {
+                    Rule::field_access => {
+                        let field = build_ident(first_inner(op)?)?;
+                        return Ok(Expr::FieldAssign {
+                            base: Box::new(base),
+                            field,
+                            value: Box::new(value),
+                        });
+                    }
+                    Rule::index_access => {
+                        let index = build_expr(first_inner(op)?)?;
+                        return Ok(Expr::IndexAssign {
+                            base: Box::new(base),
+                            index: Box::new(index),
+                            value: Box::new(value),
+                        });
+                    }
+                    _ => return Err(format!("Unknown postfix: {:?}", op.as_rule())),
+                }
+            }
+        }
+        unreachable!("postfixes is non-empty")
+    } else if let Some(value_pair) = inner.next() {
         // Assignment: ident = expr
         let value = build_expr(value_pair)?;
         Ok(Expr::Assign { target: ident, value: Box::new(value) })
@@ -1552,5 +1606,240 @@ workflow bad3() -> Size {
             parse_program(src3).is_err(),
             "Using reserved word 'let' as identifier should fail"
         );
+    }
+
+    // ----- Field / index assignment tests -----
+
+    #[test]
+    fn parse_field_assignment() {
+        let src = r#"
+workflow f() -> String {
+    var person = { name = "John" }
+    person.name = "Jane"
+    person.name
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                // person.name = "Jane"
+                match &exprs[1] {
+                    Expr::FieldAssign { base, field, value } => {
+                        match base.as_ref() {
+                            Expr::Var(v) => assert_eq!(v.name, "person"),
+                            other => panic!("Expected Var(person), got: {other:?}"),
+                        }
+                        assert_eq!(field.name, "name");
+                        match value.as_ref() {
+                            Expr::StringLit(s) => assert_eq!(s.value, "Jane"),
+                            other => panic!("Expected StringLit, got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected FieldAssign, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_index_assignment() {
+        let src = r#"
+workflow f() -> Size {
+    var arr = [1, 2, 3]
+    arr[0] = 42
+    arr[0]
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                // arr[0] = 42
+                match &exprs[1] {
+                    Expr::IndexAssign { base, index, value } => {
+                        match base.as_ref() {
+                            Expr::Var(v) => assert_eq!(v.name, "arr"),
+                            other => panic!("Expected Var(arr), got: {other:?}"),
+                        }
+                        match index.as_ref() {
+                            Expr::SizeLit { value: 0, .. } => {}
+                            other => panic!("Expected SizeLit(0), got: {other:?}"),
+                        }
+                        match value.as_ref() {
+                            Expr::SizeLit { value: 42, .. } => {}
+                            other => panic!("Expected SizeLit(42), got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected IndexAssign, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_nested_field_assignment() {
+        let src = r#"
+workflow f() -> String {
+    var person = { name = "John", address = { city = "SF" } }
+    person.address.city = "NYC"
+    person.address.city
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                // person.address.city = "NYC"
+                match &exprs[1] {
+                    Expr::FieldAssign { base, field, value } => {
+                        // base should be FieldAccess { base: Var("person"), field: "address" }
+                        match base.as_ref() {
+                            Expr::FieldAccess { base: inner_base, field: inner_field } => {
+                                match inner_base.as_ref() {
+                                    Expr::Var(v) => assert_eq!(v.name, "person"),
+                                    other => panic!("Expected Var(person), got: {other:?}"),
+                                }
+                                assert_eq!(inner_field.name, "address");
+                            }
+                            other => panic!("Expected FieldAccess, got: {other:?}"),
+                        }
+                        assert_eq!(field.name, "city");
+                        match value.as_ref() {
+                            Expr::StringLit(s) => assert_eq!(s.value, "NYC"),
+                            other => panic!("Expected StringLit, got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected FieldAssign, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_mixed_field_index_assignment() {
+        // person.friends[0].name = "Bob"
+        let src = r#"
+workflow f() -> String {
+    var person = { friends = [{ name = "Alice" }] }
+    person.friends[0].name = "Bob"
+    person.friends[0].name
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                // person.friends[0].name = "Bob"
+                match &exprs[1] {
+                    Expr::FieldAssign { base, field, value } => {
+                        assert_eq!(field.name, "name");
+                        // base should be Index { base: FieldAccess { base: Var("person"), field: "friends" }, index: 0 }
+                        match base.as_ref() {
+                            Expr::Index { base: idx_base, index } => {
+                                match idx_base.as_ref() {
+                                    Expr::FieldAccess { base: fa_base, field: fa_field } => {
+                                        match fa_base.as_ref() {
+                                            Expr::Var(v) => assert_eq!(v.name, "person"),
+                                            other => panic!("Expected Var, got: {other:?}"),
+                                        }
+                                        assert_eq!(fa_field.name, "friends");
+                                    }
+                                    other => panic!("Expected FieldAccess, got: {other:?}"),
+                                }
+                                match index.as_ref() {
+                                    Expr::SizeLit { value: 0, .. } => {}
+                                    other => panic!("Expected SizeLit(0), got: {other:?}"),
+                                }
+                            }
+                            other => panic!("Expected Index, got: {other:?}"),
+                        }
+                        match value.as_ref() {
+                            Expr::StringLit(s) => assert_eq!(s.value, "Bob"),
+                            other => panic!("Expected StringLit, got: {other:?}"),
+                        }
+                    }
+                    other => panic!("Expected FieldAssign, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_field_access_no_assign_still_works() {
+        // Make sure plain field access (person.name) still works
+        let src = r#"
+workflow f() -> String {
+    let person = { name = "John" }
+    person.name
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 2);
+                match &exprs[1] {
+                    Expr::FieldAccess { base, field } => {
+                        match base.as_ref() {
+                            Expr::Var(v) => assert_eq!(v.name, "person"),
+                            other => panic!("Expected Var, got: {other:?}"),
+                        }
+                        assert_eq!(field.name, "name");
+                    }
+                    other => panic!("Expected FieldAccess, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_field_access_in_comparison() {
+        // Make sure person.name == "John" still works (not parsed as assignment)
+        let src = r#"
+workflow f() -> Bool {
+    let person = { name = "John" }
+    person.name == "John"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 2);
+                match &exprs[1] {
+                    Expr::Eq(_, _) => {} // correct — it's a comparison
+                    other => panic!("Expected Eq, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
     }
 }

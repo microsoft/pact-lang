@@ -137,6 +137,10 @@ pub enum Expr {
     Let { name: Ident, ty: Option<Type>, value: Box<Expr>, mutable: bool },
     /// `name = expr` — reassign a mutable variable
     Assign { target: Ident, value: Box<Expr> },
+    /// `expr.field = expr` — assign to a record field
+    FieldAssign { base: Box<Expr>, field: Ident, value: Box<Expr> },
+    /// `expr[index] = expr` — assign to an array index
+    IndexAssign { base: Box<Expr>, index: Box<Expr>, value: Box<Expr> },
     /// `for item in collection { body }`
     For { item: Ident, collection: Box<Expr>, body: Box<Expr> },
     /// `while (cond) { body }`

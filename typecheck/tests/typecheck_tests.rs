@@ -758,3 +758,141 @@ fn js_any_type_when_checked() {
         }
     "#);
 }
+
+// ===========================================================================
+// Field / index assignment
+// ===========================================================================
+
+#[test]
+fn field_assign_basic() {
+    ok(r#"
+        workflow f() -> String {
+            var person = { name = "John" }
+            person.name = "Jane"
+            person.name
+        }
+    "#);
+}
+
+#[test]
+fn field_assign_nested() {
+    ok(r#"
+        workflow f() -> String {
+            var person = { name = "John", address = { city = "SF" } }
+            person.address.city = "NYC"
+            person.address.city
+        }
+    "#);
+}
+
+#[test]
+fn index_assign_basic() {
+    ok(r#"
+        workflow f() -> () {
+            var arr = [1, 2, 3]
+            arr[0] = 42
+        }
+    "#);
+}
+
+#[test]
+fn field_assign_returns_unit() {
+    ok(r#"
+        workflow f() -> () {
+            var r = { x = 1 }
+            r.x = 2
+        }
+    "#);
+}
+
+#[test]
+fn index_assign_returns_unit() {
+    ok(r#"
+        workflow f() -> () {
+            var arr = [1, 2]
+            arr[0] = 99
+        }
+    "#);
+}
+
+#[test]
+fn err_field_assign_immutable() {
+    err(r#"
+        workflow f() -> () {
+            let r = { name = "John" }
+            r.name = "Jane"
+        }
+    "#, "cannot assign to immutable");
+}
+
+#[test]
+fn err_index_assign_immutable() {
+    err(r#"
+        workflow f() -> () {
+            let arr = [1, 2, 3]
+            arr[0] = 42
+        }
+    "#, "cannot assign to immutable");
+}
+
+#[test]
+fn err_field_assign_wrong_type() {
+    err(r#"
+        workflow f() -> () {
+            var r = { name = "John" }
+            r.name = 42
+        }
+    "#, "type mismatch");
+}
+
+#[test]
+fn err_index_assign_wrong_type() {
+    err(r#"
+        workflow f() -> () {
+            var arr = [1, 2, 3]
+            arr[0] = "hello"
+        }
+    "#, "type mismatch");
+}
+
+#[test]
+fn err_field_assign_not_record() {
+    err(r#"
+        workflow f() -> () {
+            var x = "hello"
+            x.name = "Jane"
+        }
+    "#, "expected record");
+}
+
+#[test]
+fn err_index_assign_not_array() {
+    err(r#"
+        workflow f() -> () {
+            var x = "hello"
+            x[0] = "a"
+        }
+    "#, "expected array");
+}
+
+#[test]
+fn err_field_assign_field_not_found() {
+    err(r#"
+        workflow f() -> () {
+            var r = { name = "John" }
+            r.age = 42
+        }
+    "#, "field `age` not found");
+}
+
+#[test]
+fn field_assign_with_type_decl() {
+    ok(r#"
+        type Person = { name: String, age: Size }
+        workflow f() -> () {
+            var p: Person = { name = "John", age = 30 }
+            p.name = "Jane"
+            p.age = 31
+        }
+    "#);
+}

@@ -281,6 +281,89 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             Ok(Type::Unit)
         }
 
+        // --- Field assignment ---
+        Expr::FieldAssign { base, field, value } => {
+            // Verify the root variable is mutable
+            let root = root_var_name(base)
+                .ok_or_else(|| TypeError::TypeMismatch {
+                    expected: "assignable expression".to_string(),
+                    found: "non-assignable expression".to_string(),
+                    span: span_of(base),
+                    context: None,
+                })?;
+            let (_, mutable) = env.lookup(root)
+                .ok_or_else(|| TypeError::UndefinedVariable {
+                    name: root.to_string(),
+                    span: span_of(base),
+                })?
+                .clone();
+            if !mutable {
+                return Err(TypeError::AssignToImmutable {
+                    name: root.to_string(),
+                    span: span_of(base),
+                });
+            }
+            // Check the base is a record with the given field
+            let base_ty = infer(env, base)?;
+            let base_ty = resolve(env, &base_ty)?;
+            match base_ty {
+                Type::Record(fields) => {
+                    let field_ty = fields.iter()
+                        .find(|f| f.name.name == field.name)
+                        .map(|f| f.ty.clone())
+                        .ok_or_else(|| TypeError::FieldNotFound {
+                            field: field.name.clone(),
+                            record_ty: Type::Record(fields.clone()).to_string(),
+                            span: field.span,
+                        })?;
+                    check(env, value, &field_ty)?;
+                    Ok(Type::Unit)
+                }
+                other => Err(TypeError::NotARecord {
+                    found: other.to_string(),
+                    span: span_of(base),
+                }),
+            }
+        }
+
+        // --- Index assignment ---
+        Expr::IndexAssign { base, index, value } => {
+            // Verify the root variable is mutable
+            let root = root_var_name(base)
+                .ok_or_else(|| TypeError::TypeMismatch {
+                    expected: "assignable expression".to_string(),
+                    found: "non-assignable expression".to_string(),
+                    span: span_of(base),
+                    context: None,
+                })?;
+            let (_, mutable) = env.lookup(root)
+                .ok_or_else(|| TypeError::UndefinedVariable {
+                    name: root.to_string(),
+                    span: span_of(base),
+                })?
+                .clone();
+            if !mutable {
+                return Err(TypeError::AssignToImmutable {
+                    name: root.to_string(),
+                    span: span_of(base),
+                });
+            }
+            // Check the base is an array and index is Size
+            let base_ty = infer(env, base)?;
+            let base_ty = resolve(env, &base_ty)?;
+            check(env, index, &Type::Size)?;
+            match base_ty {
+                Type::Array(elem_ty) => {
+                    check(env, value, &elem_ty)?;
+                    Ok(Type::Unit)
+                }
+                other => Err(TypeError::NotAnArray {
+                    found: other.to_string(),
+                    span: span_of(base),
+                }),
+            }
+        }
+
         // --- Prompts ---
         // User and agent always return String.
         // Tool is an oracle — it requires a type annotation.
@@ -616,6 +699,17 @@ fn is_oracle(expr: &Expr) -> bool {
     matches!(expr, Expr::Tool { .. } | Expr::Js(..))
 }
 
+/// Trace an lvalue expression back to the root variable name.
+/// Returns `None` if the expression doesn't root in a `Var`.
+fn root_var_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Var(ident) => Some(&ident.name),
+        Expr::FieldAccess { base, .. } => root_var_name(base),
+        Expr::Index { base, .. } => root_var_name(base),
+        _ => None,
+    }
+}
+
 /// Extract a representative span from an expression (best-effort).
 fn span_of(expr: &Expr) -> Span {
     match expr {
@@ -625,6 +719,8 @@ fn span_of(expr: &Expr) -> Span {
         Expr::Var(id) => id.span,
         Expr::Let { name, .. } => name.span,
         Expr::Assign { target, .. } => target.span,
+        Expr::FieldAssign { base, .. } => span_of(base),
+        Expr::IndexAssign { base, .. } => span_of(base),
         Expr::For { item, .. } => item.span,
         Expr::Js(js) => js.span,
         _ => Span::dummy(),
