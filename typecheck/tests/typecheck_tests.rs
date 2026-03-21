@@ -692,3 +692,69 @@ fn err_heterogeneous_array() {
         "type mismatch",
     );
 }
+
+// ===========================================================================
+// JavaScript interop (js expressions)
+// ===========================================================================
+
+#[test]
+fn js_requires_annotation() {
+    // Unannotated `js` binding is a type error — same as tool.
+    err(
+        r#"
+            workflow f() -> Size {
+                let x = js 2 + 3
+                x
+            }
+        "#,
+        "tool calls require a type annotation",
+    );
+}
+
+#[test]
+fn js_with_annotation_succeeds() {
+    // Annotated `js` binding should pass — the annotation provides a checking type.
+    ok(r#"
+        workflow f() -> Size {
+            let x: Size = js 2 + 3
+            x
+        }
+    "#);
+}
+
+#[test]
+fn js_in_return_position() {
+    // `js` can serve as the workflow return value when checked against return type.
+    ok(r#"
+        workflow f() -> String {
+            js "hello"
+        }
+    "#);
+}
+
+#[test]
+fn js_in_condition() {
+    // `js` checked against Bool via annotation, then used in condition.
+    // (js greedily consumes to newline, so it cannot appear inline in `if(...)`)
+    ok(r#"
+        workflow f() -> String {
+            let cond: Bool = js true
+            if (cond) {
+                "yes"
+            } else {
+                "no"
+            }
+        }
+    "#);
+}
+
+#[test]
+fn js_any_type_when_checked() {
+    // js can produce any type when a type annotation is provided.
+    ok(r#"
+        workflow f() -> String {
+            let arr: [Size] = js [1, 2, 3]
+            "done"
+        }
+    "#);
+}
