@@ -59,6 +59,17 @@ pub struct InterpreterContext<I: InputProvider> {
 }
 
 /// The tree-walking AST interpreter.
+/// Provenance of a tool-generated value.
+#[derive(Debug, Clone)]
+pub struct ToolProvenance {
+    /// The original prompt sent to the tool.
+    pub prompt: String,
+    /// The principal (tool name / agent name).
+    pub principal: Option<String>,
+    /// Variables referenced in the prompt via `{var}` interpolation.
+    pub depends_on: Vec<String>,
+}
+
 pub struct Interpreter<I: InputProvider> {
     /// Variable environment: name → (value, mutable?)
     env: HashMap<String, (JsonValue, bool)>,
@@ -72,6 +83,8 @@ pub struct Interpreter<I: InputProvider> {
     schema_types: HashMap<String, Type>,
     /// Type declarations from the program (for re-typechecking).
     type_declarations: HashMap<String, Type>,
+    /// Tool call provenance: variable name → how it was produced.
+    provenance: HashMap<String, ToolProvenance>,
 }
 
 impl<I: InputProvider> Interpreter<I> {
@@ -83,6 +96,7 @@ impl<I: InputProvider> Interpreter<I> {
             js_context: boa_engine::Context::default(),
             schema_types: HashMap::new(),
             type_declarations: HashMap::new(),
+            provenance: HashMap::new(),
         }
     }
 
@@ -150,6 +164,9 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- Let / Var binding ---
             Expr::Let { name, ty, value, mutable } => {
+                // Record provenance if value is a tool/agent call
+                self.record_provenance(&name.name, value);
+
                 let val = self.eval(value).await?;
                 // Gradual schema typing: if annotated as Schema, register the concrete type
                 if matches!(ty, Some(Type::Schema)) {
@@ -243,12 +260,15 @@ impl<I: InputProvider> Interpreter<I> {
                 for (i, e) in exprs.iter().enumerate() {
                     result = self.eval(e).await?;
                     // Gradual schema typing: after a Schema-typed let binding,
-                    // re-typecheck the remaining expressions with concrete types
+                    // re-typecheck the remaining expressions with concrete types.
+                    // If re-typecheck fails, retry causal tool calls with error feedback.
                     if let Expr::Let { ty: Some(Type::Schema), name, .. } = e {
                         if self.schema_types.contains_key(&name.name) {
                             let remaining = &exprs[i + 1..];
                             if !remaining.is_empty() {
-                                self.recheck_with_schemas(remaining)?;
+                                if let Err(type_err) = self.recheck_with_schemas(remaining) {
+                                    self.heal_schema_error(&name.name, e, remaining, &type_err).await?;
+                                }
                             }
                         }
                     }
@@ -492,6 +512,138 @@ impl<I: InputProvider> Interpreter<I> {
     }
 
     // -----------------------------------------------------------------------
+    // Self-healing schema errors
+    // -----------------------------------------------------------------------
+
+    /// Attempt to heal a schema type error by retrying causal tool calls
+    /// with the type error attached as feedback.
+    ///
+    /// Tries each tool call in the causal chain (most proximate first),
+    /// up to MAX_SCHEMA_RETRIES attempts per variable.
+    async fn heal_schema_error(
+        &mut self,
+        schema_var: &str,
+        _schema_expr: &Expr,
+        remaining: &[Expr],
+        original_err: &InterpreterError,
+    ) -> Result<(), InterpreterError> {
+        const MAX_RETRIES: usize = 3;
+        let err_msg = original_err.to_string();
+
+        // Get the causal chain of tool calls that contributed to this schema
+        let chain = self.causal_chain(schema_var);
+        if chain.is_empty() {
+            return Err(InterpreterError::SchemaTypeError(err_msg));
+        }
+
+        // Try healing each variable in the causal chain
+        for cause_var in &chain {
+            let prov = match self.provenance.get(cause_var) {
+                Some(p) => p.clone(),
+                None => continue,
+            };
+
+            for attempt in 1..=MAX_RETRIES {
+                // Build retry prompt with error feedback
+                let retry_prompt = format!(
+                    "{}\n\n[Type Error - attempt {}/{}] The previous result caused a type error:\n{}\nPlease fix the output to resolve this error.",
+                    prov.prompt, attempt, MAX_RETRIES, err_msg
+                );
+
+                self.emit(RuntimeEvent::ExprEvaluating(
+                    format!("retrying `{}` (attempt {}/{})", cause_var, attempt, MAX_RETRIES)
+                ));
+
+                // Re-invoke the tool call
+                let new_val = if let Some(client) = &self.ctx.copilot_client {
+                    let (interpolated, _) = self.interpolate_str_tracking(&retry_prompt);
+                    client.tool_call(&interpolated).await
+                        .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
+                } else {
+                    // No real client — can't actually retry
+                    return Err(InterpreterError::SchemaTypeError(err_msg));
+                };
+
+                // Update the variable
+                self.env.insert(cause_var.clone(), (new_val.clone(), false));
+
+                // If this is the schema variable itself, re-parse the schema
+                if cause_var == schema_var {
+                    match serde_json::from_value::<types::SchemaType>(new_val) {
+                        Ok(schema) => {
+                            let concrete_type = typecheck::schema_to_type(&schema);
+                            self.schema_types.insert(schema_var.to_string(), concrete_type);
+                        }
+                        Err(_) => continue, // Schema still invalid, retry
+                    }
+                }
+
+                // Re-typecheck
+                if self.recheck_with_schemas(remaining).is_ok() {
+                    return Ok(()); // Healed!
+                }
+            }
+        }
+
+        // All retries exhausted
+        Err(InterpreterError::SchemaTypeError(format!(
+            "schema type error after {} retries: {}", MAX_RETRIES, err_msg
+        )))
+    }
+
+    // -----------------------------------------------------------------------
+    // Provenance tracking
+    // -----------------------------------------------------------------------
+
+    /// Record provenance when a tool/agent call result is bound to a variable.
+    fn record_provenance(&mut self, var_name: &str, value_expr: &Expr) {
+        let (prompt_str, principal) = match value_expr {
+            Expr::Tool { prompt, principal } => {
+                let p = principal.as_ref().map(|l| l.value.clone());
+                (Some(prompt), p)
+            }
+            Expr::Agent { prompt, principal } => {
+                let p = principal.as_ref().map(|l| l.value.clone());
+                (Some(prompt), p)
+            }
+            _ => return,
+        };
+
+        if let Some(prompt) = prompt_str {
+            let raw = match prompt {
+                Prompt::Lit(lit) => &lit.value,
+            };
+            let (_, deps) = self.interpolate_str_tracking(raw);
+            self.provenance.insert(var_name.to_string(), ToolProvenance {
+                prompt: raw.clone(),
+                principal,
+                depends_on: deps,
+            });
+        }
+    }
+
+    /// Get the causal chain of tool calls that contributed to a variable.
+    /// Returns variables ordered from most proximate to most distant cause.
+    pub fn causal_chain(&self, var_name: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        self.collect_causes(var_name, &mut chain, &mut visited);
+        chain
+    }
+
+    fn collect_causes(&self, var_name: &str, chain: &mut Vec<String>, visited: &mut std::collections::HashSet<String>) {
+        if !visited.insert(var_name.to_string()) {
+            return;
+        }
+        if let Some(prov) = self.provenance.get(var_name) {
+            chain.push(var_name.to_string());
+            for dep in &prov.depends_on {
+                self.collect_causes(dep, chain, visited);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // String interpolation
     // -----------------------------------------------------------------------
 
@@ -504,7 +656,13 @@ impl<I: InputProvider> Interpreter<I> {
 
     /// Replace `{name}` patterns in a string with values from the environment.
     fn interpolate_str(&self, s: &str) -> String {
+        self.interpolate_str_tracking(s).0
+    }
+
+    /// Interpolate and also return the list of referenced variable names.
+    fn interpolate_str_tracking(&self, s: &str) -> (String, Vec<String>) {
         let mut result = String::new();
+        let mut referenced = Vec::new();
         let mut chars = s.chars().peekable();
         while let Some(ch) = chars.next() {
             if ch == '{' {
@@ -515,6 +673,7 @@ impl<I: InputProvider> Interpreter<I> {
                     }
                     var_name.push(c);
                 }
+                referenced.push(var_name.clone());
                 if let Some((val, _)) = self.env.get(&var_name) {
                     match val {
                         JsonValue::String(s) => result.push_str(s),
@@ -529,7 +688,7 @@ impl<I: InputProvider> Interpreter<I> {
                 result.push(ch);
             }
         }
-        result
+        (result, referenced)
     }
 }
 
