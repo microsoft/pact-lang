@@ -5,15 +5,29 @@
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 
+/// Trait for looking up variables by name.
+///
+/// Implemented for `HashMap<String, (JsonValue, bool)>` (legacy) and
+/// `environment::Environment` (new unified store).
+pub trait VarLookup {
+    fn get_var(&self, name: &str) -> Option<(&JsonValue, bool)>;
+}
+
+impl VarLookup for HashMap<String, (JsonValue, bool)> {
+    fn get_var(&self, name: &str) -> Option<(&JsonValue, bool)> {
+        self.get(name).map(|(v, m)| (v, *m))
+    }
+}
+
 /// Replace `{name}` patterns in a string with values from the environment.
-pub fn interpolate(s: &str, env: &HashMap<String, (JsonValue, bool)>) -> String {
+pub fn interpolate(s: &str, env: &impl VarLookup) -> String {
     interpolate_tracking(s, env).0
 }
 
 /// Interpolate and also return the list of referenced variable names.
 pub fn interpolate_tracking(
     s: &str,
-    env: &HashMap<String, (JsonValue, bool)>,
+    env: &impl VarLookup,
 ) -> (String, Vec<String>) {
     let mut result = String::new();
     let mut referenced = Vec::new();
@@ -28,7 +42,7 @@ pub fn interpolate_tracking(
                 var_name.push(c);
             }
             referenced.push(var_name.clone());
-            if let Some((val, _)) = env.get(&var_name) {
+            if let Some((val, _)) = env.get_var(&var_name) {
                 match val {
                     JsonValue::String(s) => result.push_str(s),
                     other => result.push_str(&other.to_string()),

@@ -3,6 +3,7 @@
 //! Tree-walking evaluator over `syntax::Expr`.
 
 pub mod copilot;
+pub mod environment;
 pub mod lvalue;
 pub mod provenance;
 pub mod interpolation;
@@ -64,20 +65,13 @@ pub struct InterpreterContext<I: InputProvider> {
 
 /// The tree-walking AST interpreter.
 pub struct Interpreter<I: InputProvider> {
-    /// Variable environment: name → (value, mutable?)
-    env: HashMap<String, (JsonValue, bool)>,
+    /// Unified variable environment (values, schema types, provenance).
+    env: environment::Environment,
     /// Monotonic counter for unique call-site IDs.
     call_counter: usize,
     ctx: InterpreterContext<I>,
     /// Persistent JavaScript context for `js` expressions.
     js: js::JsRuntime,
-    /// Schema types resolved at runtime (gradual typing).
-    /// Maps schema variable names to their concrete Type.
-    schema_types: HashMap<String, Type>,
-    /// Type declarations from the program (for re-typechecking).
-    type_declarations: HashMap<String, Type>,
-    /// Tool call provenance: variable name → how it was produced.
-    provenance: HashMap<String, provenance::ToolProvenance>,
     /// Maximum retries for self-healing schema errors (from @retries pragma).
     max_retries: usize,
 }
@@ -85,13 +79,10 @@ pub struct Interpreter<I: InputProvider> {
 impl<I: InputProvider> Interpreter<I> {
     pub fn new(ctx: InterpreterContext<I>) -> Self {
         Self {
-            env: HashMap::new(),
+            env: environment::Environment::new(),
             call_counter: 0,
             ctx,
             js: js::JsRuntime::new(),
-            schema_types: HashMap::new(),
-            type_declarations: HashMap::new(),
-            provenance: HashMap::new(),
             max_retries: 3,
         }
     }
@@ -117,7 +108,7 @@ impl<I: InputProvider> Interpreter<I> {
         // Collect type declarations for re-typechecking
         for decl in &program.declarations {
             if let Declaration::Type(td) = decl {
-                self.type_declarations.insert(td.name.name.clone(), td.ty.clone());
+                self.env.declare_type(td.name.name.clone(), td.ty.clone());
             }
         }
 
@@ -132,7 +123,7 @@ impl<I: InputProvider> Interpreter<I> {
             let value = args.get(&param.name.name).ok_or_else(|| {
                 InterpreterError::MissingArgument(param.name.name.clone())
             })?;
-            self.env.insert(param.name.name.clone(), (value.clone(), false));
+            self.env.bind(param.name.name.clone(), value.clone(), false);
         }
         for key in args.keys() {
             if !wf.params.iter().any(|p| p.name.name == *key) {
@@ -167,16 +158,15 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- Let / Var binding ---
             Expr::Let { name, ty, value, mutable } => {
-                // Record provenance if value is a tool/agent call
-                provenance::record(&mut self.provenance, &name.name, value, &self.env);
+                // Record provenance BEFORE binding (to get correct dependency tracking)
+                let prov_entry = provenance::record(value, &self.env);
 
                 let val = self.eval(value).await?;
                 // Gradual schema typing: if annotated as Schema, register the concrete type
-                if matches!(ty, Some(Type::Schema)) {
+                let schema_type = if matches!(ty, Some(Type::Schema)) {
                     match serde_json::from_value::<types::SchemaType>(val.clone()) {
                         Ok(schema) => {
-                            let concrete_type = typecheck::schema_to_type(&schema);
-                            self.schema_types.insert(name.name.clone(), concrete_type);
+                            Some(typecheck::schema_to_type(&schema))
                         }
                         Err(e) => {
                             return Err(InterpreterError::SchemaTypeError(
@@ -184,21 +174,28 @@ impl<I: InputProvider> Interpreter<I> {
                             ));
                         }
                     }
+                } else {
+                    None
+                };
+                // Bind the variable first (creates the entry in the environment)
+                self.env.bind(name.name.clone(), val, *mutable);
+                // Then set schema type and provenance (require var to exist)
+                if let Some(concrete_type) = schema_type {
+                    self.env.set_schema_type(&name.name, concrete_type);
                 }
-                self.env.insert(name.name.clone(), (val, *mutable));
+                if let Some(prov) = prov_entry {
+                    self.env.set_provenance(&name.name, prov);
+                }
                 Ok(JsonValue::Null)
             }
 
             // --- Assignment ---
             Expr::Assign { target, value } => {
                 let val = self.eval(value).await?;
-                match self.env.get(&target.name) {
-                    Some((_, true)) => {
-                        self.env.insert(target.name.clone(), (val, true));
-                        Ok(JsonValue::Null)
-                    }
-                    Some((_, false)) => Err(InterpreterError::AssignToImmutable(target.name.clone())),
-                    None => Err(InterpreterError::UndefinedVariable(target.name.clone())),
+                match self.env.assign(&target.name, val) {
+                    Ok(()) => Ok(JsonValue::Null),
+                    Err((true, _)) => Err(InterpreterError::AssignToImmutable(target.name.clone())),
+                    Err((false, _)) => Err(InterpreterError::UndefinedVariable(target.name.clone())),
                 }
             }
 
@@ -222,7 +219,7 @@ impl<I: InputProvider> Interpreter<I> {
                 let val = self.eval(value).await?;
                 let (root_val, mutable) = self.env.get_mut(&root_name)
                     .ok_or_else(|| InterpreterError::UndefinedVariable(root_name.clone()))?;
-                if !*mutable {
+                if !mutable {
                     return Err(InterpreterError::AssignToImmutable(root_name));
                 }
                 lvalue::set_nested(root_val, &resolved, val)
@@ -253,7 +250,7 @@ impl<I: InputProvider> Interpreter<I> {
                 let val = self.eval(value).await?;
                 let (root_val, mutable) = self.env.get_mut(&root_name)
                     .ok_or_else(|| InterpreterError::UndefinedVariable(root_name.clone()))?;
-                if !*mutable {
+                if !mutable {
                     return Err(InterpreterError::AssignToImmutable(root_name));
                 }
                 lvalue::set_nested(root_val, &resolved, val)
@@ -270,7 +267,7 @@ impl<I: InputProvider> Interpreter<I> {
                     // re-typecheck the remaining expressions with concrete types.
                     // If re-typecheck fails, retry causal tool calls with error feedback.
                     if let Expr::Let { ty: Some(Type::Schema), name, .. } = e {
-                        if self.schema_types.contains_key(&name.name) {
+                        if self.env.has_schema_type(&name.name) {
                             let remaining = &exprs[i + 1..];
                             if !remaining.is_empty() {
                                 if let Err(type_err) = self.recheck_with_schemas(remaining) {
@@ -325,9 +322,16 @@ impl<I: InputProvider> Interpreter<I> {
             // --- JavaScript ---
             Expr::Js(js_expr) => {
                 let code = interpolation::interpolate(&js_expr.code, &self.env);
-                let result = self.js.eval(&code, &self.env)
+                let mut env_map = self.env.to_var_map();
+                let result = self.js.eval(&code, &env_map)
                     .map_err(InterpreterError::JsError)?;
-                self.js.writeback_mutable(&mut self.env);
+                self.js.writeback_mutable(&mut env_map);
+                // Apply writeback changes to environment
+                for (name, (value, mutable)) in env_map {
+                    if mutable {
+                        self.env.bind(name, value, true);
+                    }
+                }
                 Ok(result)
             }
 
@@ -362,7 +366,7 @@ impl<I: InputProvider> Interpreter<I> {
                     .ok_or_else(|| InterpreterError::TypeMismatch("expected array".into()))?;
                 let mut results = Vec::new();
                 for elem in arr.clone() {
-                    self.env.insert(item.name.clone(), (elem, false));
+                    self.env.bind(item.name.clone(), elem, false);
                     let r = self.eval(body).await?;
                     results.push(r);
                 }
@@ -481,30 +485,7 @@ impl<I: InputProvider> Interpreter<I> {
     /// Builds a TypeEnv from the current interpreter state (with schema variables
     /// mapped to their concrete record types) and checks the remaining expressions.
     fn recheck_with_schemas(&self, remaining: &[Expr]) -> Result<(), InterpreterError> {
-        let mut env = typecheck::TypeEnv::new();
-
-        // Bind all current variables into the type environment
-        for (name, (value, mutable)) in &self.env {
-            let ty = if self.schema_types.contains_key(name) {
-                // This variable holds a Schema value — keep it as Type::Schema
-                // so it can be used as a type annotation (gradual typing)
-                Type::Schema
-            } else {
-                json_to_type(value)
-            };
-            env.bind(name, ty, *mutable);
-        }
-
-        // Also register resolved schema types as type declarations
-        // so `let val: schema_var = ...` resolves the named type
-        for (name, concrete_ty) in &self.schema_types {
-            env.declare_type(name, concrete_ty.clone());
-        }
-
-        // Include program type declarations (type Foo = { ... })
-        for (name, ty) in &self.type_declarations {
-            env.declare_type(name, ty.clone());
-        }
+        let env = self.env.to_type_env();
 
         // Type-check the remaining expressions
         let remaining_expr = if remaining.len() == 1 {
@@ -514,7 +495,7 @@ impl<I: InputProvider> Interpreter<I> {
         };
 
         // We don't know the expected return type here, so we just infer
-        if let Err(err) = typecheck::infer_expr(&mut env, &remaining_expr) {
+        if let Err(err) = typecheck::infer_expr(&mut env.clone(), &remaining_expr) {
             return Err(InterpreterError::SchemaTypeError(err.to_string()));
         }
 
@@ -541,14 +522,14 @@ impl<I: InputProvider> Interpreter<I> {
         let err_msg = original_err.to_string();
 
         // Get the causal chain of tool calls that contributed to this schema
-        let chain = provenance::causal_chain(&self.provenance, schema_var);
+        let chain = self.env.causal_chain(schema_var);
         if chain.is_empty() {
             return Err(InterpreterError::SchemaTypeError(err_msg));
         }
 
         // Try healing each variable in the causal chain
         for cause_var in &chain {
-            let prov = match self.provenance.get(cause_var) {
+            let prov = match self.env.get_provenance(cause_var) {
                 Some(p) => p.clone(),
                 None => continue,
             };
@@ -575,14 +556,14 @@ impl<I: InputProvider> Interpreter<I> {
                 };
 
                 // Update the variable
-                self.env.insert(cause_var.clone(), (new_val.clone(), false));
+                self.env.bind(cause_var.clone(), new_val.clone(), false);
 
                 // If this is the schema variable itself, re-parse the schema
                 if cause_var == schema_var {
                     match serde_json::from_value::<types::SchemaType>(new_val) {
                         Ok(schema) => {
                             let concrete_type = typecheck::schema_to_type(&schema);
-                            self.schema_types.insert(schema_var.to_string(), concrete_type);
+                            self.env.set_schema_type(schema_var, concrete_type);
                         }
                         Err(_) => continue, // Schema still invalid, retry
                     }
@@ -606,7 +587,7 @@ impl<I: InputProvider> Interpreter<I> {
     // -----------------------------------------------------------------------
 
     /// Interpolate `{var}` references in a prompt string.
-    fn interpolate_prompt(prompt: &Prompt, env: &HashMap<String, (JsonValue, bool)>) -> String {
+    fn interpolate_prompt(prompt: &Prompt, env: &impl interpolation::VarLookup) -> String {
         match prompt {
             Prompt::Lit(lit) => interpolation::interpolate(&lit.value, env),
         }
@@ -624,7 +605,7 @@ fn as_bool(val: &JsonValue) -> Result<bool, InterpreterError> {
 }
 
 /// Infer a syntax::Type from a runtime JSON value (best-effort).
-fn json_to_type(val: &JsonValue) -> Type {
+pub fn json_to_type(val: &JsonValue) -> Type {
     match val {
         JsonValue::Null => Type::Unit,
         JsonValue::Bool(_) => Type::Bool,
