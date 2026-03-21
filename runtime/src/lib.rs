@@ -3,6 +3,7 @@
 //! Tree-walking evaluator over `syntax::Expr`.
 
 pub mod copilot;
+pub mod lvalue;
 pub mod provenance;
 pub mod interpolation;
 mod js;
@@ -203,56 +204,60 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- Field assignment (e.g. `r.name = "new"`) ---
             Expr::FieldAssign { base, field, value } => {
-                let (root_name, segments) = collect_lvalue_path(base)?;
+                let (root_name, segments) = lvalue::collect_lvalue_path(base)
+                    .map_err(|e| InterpreterError::TypeMismatch(e.to_string()))?;
                 let mut resolved = Vec::new();
                 for seg in segments {
                     match seg {
-                        LvalueSegment::Field(name) => resolved.push(ResolvedPathOp::Field(name)),
-                        LvalueSegment::Index(idx_expr) => {
+                        lvalue::LvalueSegment::Field(name) => resolved.push(lvalue::ResolvedPathOp::Field(name)),
+                        lvalue::LvalueSegment::Index(idx_expr) => {
                             let idx_val = self.eval(idx_expr).await?;
                             let i = idx_val.as_u64()
                                 .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))? as usize;
-                            resolved.push(ResolvedPathOp::Index(i));
+                            resolved.push(lvalue::ResolvedPathOp::Index(i));
                         }
                     }
                 }
-                resolved.push(ResolvedPathOp::Field(field.name.clone()));
+                resolved.push(lvalue::ResolvedPathOp::Field(field.name.clone()));
                 let val = self.eval(value).await?;
                 let (root_val, mutable) = self.env.get_mut(&root_name)
                     .ok_or_else(|| InterpreterError::UndefinedVariable(root_name.clone()))?;
                 if !*mutable {
                     return Err(InterpreterError::AssignToImmutable(root_name));
                 }
-                set_nested(root_val, &resolved, val)?;
+                lvalue::set_nested(root_val, &resolved, val)
+                    .map_err(lvalue_err_to_interp)?;
                 Ok(JsonValue::Null)
             }
 
             // --- Index assignment (e.g. `arr[0] = 99`) ---
             Expr::IndexAssign { base, index, value } => {
-                let (root_name, segments) = collect_lvalue_path(base)?;
+                let (root_name, segments) = lvalue::collect_lvalue_path(base)
+                    .map_err(|e| InterpreterError::TypeMismatch(e.to_string()))?;
                 let mut resolved = Vec::new();
                 for seg in segments {
                     match seg {
-                        LvalueSegment::Field(name) => resolved.push(ResolvedPathOp::Field(name)),
-                        LvalueSegment::Index(idx_expr) => {
+                        lvalue::LvalueSegment::Field(name) => resolved.push(lvalue::ResolvedPathOp::Field(name)),
+                        lvalue::LvalueSegment::Index(idx_expr) => {
                             let idx_val = self.eval(idx_expr).await?;
                             let i = idx_val.as_u64()
                                 .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))? as usize;
-                            resolved.push(ResolvedPathOp::Index(i));
+                            resolved.push(lvalue::ResolvedPathOp::Index(i));
                         }
                     }
                 }
                 let idx_val = self.eval(index).await?;
                 let i = idx_val.as_u64()
                     .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))? as usize;
-                resolved.push(ResolvedPathOp::Index(i));
+                resolved.push(lvalue::ResolvedPathOp::Index(i));
                 let val = self.eval(value).await?;
                 let (root_val, mutable) = self.env.get_mut(&root_name)
                     .ok_or_else(|| InterpreterError::UndefinedVariable(root_name.clone()))?;
                 if !*mutable {
                     return Err(InterpreterError::AssignToImmutable(root_name));
                 }
-                set_nested(root_val, &resolved, val)?;
+                lvalue::set_nested(root_val, &resolved, val)
+                    .map_err(lvalue_err_to_interp)?;
                 Ok(JsonValue::Null)
             }
 
@@ -654,65 +659,13 @@ async fn cmp_op<I: InputProvider>(
     Ok(JsonValue::Bool(op(ln, rn)))
 }
 
-// ---------------------------------------------------------------------------
-// Lvalue helpers (field/index assignment)
-// ---------------------------------------------------------------------------
-
-/// A segment in a static lvalue path. Index segments defer evaluation.
-enum LvalueSegment<'a> {
-    Field(String),
-    Index(&'a Expr),
-}
-
-/// A fully resolved path operation (indices evaluated to usize).
-enum ResolvedPathOp {
-    Field(String),
-    Index(usize),
-}
-
-/// Decompose an lvalue expression into its root variable name and a sequence
-/// of path segments. Index sub-expressions are captured but not yet evaluated.
-fn collect_lvalue_path<'a>(expr: &'a Expr) -> Result<(String, Vec<LvalueSegment<'a>>), InterpreterError> {
-    match expr {
-        Expr::Var(ident) => Ok((ident.name.clone(), vec![])),
-        Expr::FieldAccess { base, field } => {
-            let (root, mut path) = collect_lvalue_path(base)?;
-            path.push(LvalueSegment::Field(field.name.clone()));
-            Ok((root, path))
-        }
-        Expr::Index { base, index } => {
-            let (root, mut path) = collect_lvalue_path(base)?;
-            path.push(LvalueSegment::Index(index));
-            Ok((root, path))
-        }
-        _ => Err(InterpreterError::TypeMismatch("invalid assignment target".into())),
+/// Map an [`lvalue::LvalueError`] to the appropriate [`InterpreterError`].
+fn lvalue_err_to_interp(e: lvalue::LvalueError) -> InterpreterError {
+    match e {
+        lvalue::LvalueError::IndexOutOfBounds(i) => InterpreterError::IndexOutOfBounds(i),
+        other => InterpreterError::TypeMismatch(other.to_string()),
     }
 }
-
-/// Navigate a JSON value along the given path and set the leaf to `value`.
-fn set_nested(root: &mut JsonValue, path: &[ResolvedPathOp], value: JsonValue) -> Result<(), InterpreterError> {
-    if path.is_empty() {
-        *root = value;
-        return Ok(());
-    }
-    let (head, tail) = path.split_first().unwrap();
-    match head {
-        ResolvedPathOp::Field(name) => {
-            let obj = root.as_object_mut()
-                .ok_or_else(|| InterpreterError::TypeMismatch("expected record".into()))?;
-            let entry = obj.entry(name.clone()).or_insert(JsonValue::Null);
-            set_nested(entry, tail, value)
-        }
-        ResolvedPathOp::Index(i) => {
-            let arr = root.as_array_mut()
-                .ok_or_else(|| InterpreterError::TypeMismatch("expected array".into()))?;
-            let entry = arr.get_mut(*i)
-                .ok_or_else(|| InterpreterError::IndexOutOfBounds(*i))?;
-            set_nested(entry, tail, value)
-        }
-    }
-}
-
 
 #[derive(Debug, Error)]
 pub enum InterpreterError {
