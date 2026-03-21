@@ -682,6 +682,27 @@ pub fn check_program(program: &Program) -> Result<(), Vec<TypeError>> {
     }
 }
 
+/// Type-check an expression against an expected type using a provided environment.
+///
+/// This is the entry point for **gradual schema typing**: when the interpreter
+/// encounters a `Schema`-typed binding at runtime, it converts the schema to a
+/// concrete `Type`, updates the environment, and re-typechecks the remaining
+/// expressions using this function.
+pub fn check_expr(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), Vec<TypeError>> {
+    match check(env, expr, expected) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(vec![e]),
+    }
+}
+
+/// Infer the type of an expression using a provided environment.
+///
+/// Public wrapper around `infer()` for use by the interpreter during
+/// gradual schema re-typechecking.
+pub fn infer_expr(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
+    infer(env, expr)
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
