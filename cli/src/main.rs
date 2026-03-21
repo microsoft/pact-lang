@@ -36,6 +36,10 @@ struct Cli {
     /// Connect to Copilot SDK for real tool/agent calls
     #[arg(long)]
     copilot: bool,
+
+    /// Skip type checking (run program without type validation)
+    #[arg(long)]
+    no_typecheck: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -70,6 +74,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("failed to read {}: {e}", cli.program.display()))?;
     let program = syntax::parse_program(&source)
         .map_err(|e| format!("parse error: {e}"))?;
+
+    // Type-check the program (unless --no-typecheck is set)
+    if !cli.no_typecheck {
+        if let Err(errors) = typecheck::check_program(&program) {
+            for err in &errors {
+                eprintln!("type error: {err}");
+            }
+            return Err(format!("{} type error(s) found", errors.len()).into());
+        }
+    }
 
     // Load policy: CLI flag takes precedence over @policy pragma
     let policy_path = cli.policy.clone().or_else(|| {
