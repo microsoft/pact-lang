@@ -65,6 +65,8 @@ pub struct Interpreter<I: InputProvider> {
     /// Monotonic counter for unique call-site IDs.
     call_counter: usize,
     ctx: InterpreterContext<I>,
+    /// Persistent JavaScript context for `js` expressions.
+    js_context: boa_engine::Context,
 }
 
 impl<I: InputProvider> Interpreter<I> {
@@ -73,6 +75,7 @@ impl<I: InputProvider> Interpreter<I> {
             env: HashMap::new(),
             call_counter: 0,
             ctx,
+            js_context: boa_engine::Context::default(),
         }
     }
 
@@ -186,7 +189,7 @@ impl<I: InputProvider> Interpreter<I> {
             // --- JavaScript ---
             Expr::Js(js_expr) => {
                 let code = self.interpolate_str(&js_expr.code);
-                eval_js(&code, &self.env)
+                self.eval_js(&code)
             }
 
             // --- If ---
@@ -399,62 +402,62 @@ async fn cmp_op<I: InputProvider>(
 // JavaScript evaluation via Boa
 // ---------------------------------------------------------------------------
 
-/// Evaluate a JavaScript expression and convert the result to a JSON value.
-fn eval_js(code: &str, env: &HashMap<String, (JsonValue, bool)>) -> Result<JsonValue, InterpreterError> {
-    use boa_engine::{Context, Source};
+impl<I: InputProvider> Interpreter<I> {
+    /// Evaluate a JavaScript expression using the persistent Boa context
+    /// and convert the result to a JSON value.
+    fn eval_js(&mut self, code: &str) -> Result<JsonValue, InterpreterError> {
+        // Sync HADL env vars into JS global scope
+        for (name, (value, _)) in &self.env {
+            let js_val = json_to_js(value, &mut self.js_context)?;
+            self.js_context.register_global_property(
+                boa_engine::js_string!(name.as_str()),
+                js_val,
+                boa_engine::property::Attribute::all(),
+            ).map_err(|e| InterpreterError::JsError(format!("Failed to set {name}: {e}")))?;
+        }
 
-    let mut context = Context::default();
+        // Evaluate the JS expression
+        let result = self.js_context.eval(boa_engine::Source::from_bytes(code))
+            .map_err(|e| InterpreterError::JsError(format!("js `{}`: {}", code, e)))?;
 
-    // Inject HADL variables into JS global scope
-    for (name, (value, _)) in env {
-        let js_val = json_to_js(&value, &mut context);
-        context.register_global_property(
-            boa_engine::js_string!(name.as_str()),
-            js_val,
-            boa_engine::property::Attribute::all(),
-        ).map_err(|e| InterpreterError::JsError(format!("Failed to set {name}: {e}")))?;
+        js_to_json(&result, &mut self.js_context)
     }
-
-    // Evaluate the JS expression
-    let result = context.eval(Source::from_bytes(code))
-        .map_err(|e| InterpreterError::JsError(format!("{e}")))?;
-
-    js_to_json(&result, &mut context)
 }
 
 /// Convert a serde_json::Value to a Boa JsValue.
-fn json_to_js(val: &JsonValue, ctx: &mut boa_engine::Context) -> boa_engine::JsValue {
+fn json_to_js(val: &JsonValue, ctx: &mut boa_engine::Context) -> Result<boa_engine::JsValue, InterpreterError> {
     match val {
-        JsonValue::Null => boa_engine::JsValue::null(),
-        JsonValue::Bool(b) => boa_engine::JsValue::from(*b),
+        JsonValue::Null => Ok(boa_engine::JsValue::null()),
+        JsonValue::Bool(b) => Ok(boa_engine::JsValue::from(*b)),
         JsonValue::Number(n) => {
             if let Some(i) = n.as_i64() {
-                boa_engine::JsValue::from(i as f64)
+                Ok(boa_engine::JsValue::from(i as f64))
             } else {
-                boa_engine::JsValue::from(n.as_f64().unwrap_or(0.0))
+                Ok(boa_engine::JsValue::from(n.as_f64().unwrap_or(0.0)))
             }
         }
-        JsonValue::String(s) => boa_engine::JsValue::from(boa_engine::js_string!(s.as_str())),
+        JsonValue::String(s) => Ok(boa_engine::JsValue::from(boa_engine::js_string!(s.as_str()))),
         JsonValue::Array(arr) => {
             let js_arr = boa_engine::object::builtins::JsArray::new(ctx);
             for elem in arr {
-                let js_elem = json_to_js(elem, ctx);
-                js_arr.push(js_elem, ctx).unwrap_or_default();
+                let js_elem = json_to_js(elem, ctx)?;
+                js_arr.push(js_elem, ctx)
+                    .map_err(|e| InterpreterError::JsError(format!("Failed to push array element: {e}")))?;
             }
-            js_arr.into()
+            Ok(js_arr.into())
         }
         JsonValue::Object(obj) => {
             let js_obj = boa_engine::JsObject::with_null_proto();
             for (key, val) in obj {
-                let js_val = json_to_js(val, ctx);
+                let js_val = json_to_js(val, ctx)?;
                 js_obj.set(
                     boa_engine::property::PropertyKey::from(boa_engine::js_string!(key.as_str())),
                     js_val,
                     false,
                     ctx,
-                ).unwrap_or_default();
+                ).map_err(|e| InterpreterError::JsError(format!("Failed to set property {key}: {e}")))?;
             }
-            js_obj.into()
+            Ok(js_obj.into())
         }
     }
 }
@@ -466,10 +469,23 @@ fn js_to_json(val: &boa_engine::JsValue, ctx: &mut boa_engine::Context) -> Resul
     } else if let Some(b) = val.as_boolean() {
         Ok(JsonValue::Bool(b))
     } else if let Some(n) = val.as_number() {
-        Ok(JsonValue::Number(serde_json::Number::from_f64(n)
-            .unwrap_or(serde_json::Number::from(0))))
+        if n.is_nan() {
+            Err(InterpreterError::JsError("JavaScript returned NaN".into()))
+        } else if n.is_infinite() {
+            Err(InterpreterError::JsError("JavaScript returned Infinity".into()))
+        } else if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
+            // Integer-valued float → store as integer for HADL Size compatibility
+            Ok(JsonValue::Number((n as i64).into()))
+        } else {
+            Ok(JsonValue::Number(serde_json::Number::from_f64(n)
+                .ok_or_else(|| InterpreterError::JsError("Number conversion failed".into()))?))
+        }
     } else if let Some(s) = val.as_string() {
         Ok(JsonValue::String(s.to_std_string_escaped()))
+    } else if val.is_callable() {
+        Err(InterpreterError::JsError("Cannot convert JavaScript function to HADL value".into()))
+    } else if val.is_symbol() {
+        Err(InterpreterError::JsError("Cannot convert JavaScript Symbol to HADL value".into()))
     } else if val.is_object() {
         // Try to serialize via JSON.stringify
         let json_opt = val.to_json(ctx)
@@ -882,5 +898,98 @@ mod tests {
         let mut interp = Interpreter::new(make_ctx(vec![]));
         let result = interp.run(&prog).await;
         assert!(matches!(result, Err(InterpreterError::NoWorkflow)));
+    }
+
+    #[tokio::test]
+    async fn js_vars_persist() {
+        let prog = parse_program(r#"
+    workflow f() -> Size {
+        let x: Size = js 10
+        let y: Size = js x + 5
+        y
+    }
+    "#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        // JS numbers may be returned as integer or float representation
+        assert_eq!(result.as_f64().unwrap(), 15.0);
+    }
+
+    // --- JavaScript error handling ---
+
+    #[tokio::test]
+    async fn js_nan_error() {
+        let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 0/0 ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::JsError(_)));
+        assert!(err.to_string().contains("NaN"));
+    }
+
+    #[tokio::test]
+    async fn js_infinity_error() {
+        let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 1/0 ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::JsError(_)));
+        assert!(err.to_string().contains("Infinity"));
+    }
+
+    #[tokio::test]
+    async fn js_negative_infinity_error() {
+        let prog = parse_program(r#"workflow f() -> Size { let x: Size = js -1/0 ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::JsError(_)));
+        assert!(err.to_string().contains("Infinity"));
+    }
+
+    #[tokio::test]
+    async fn js_function_error() {
+        let prog = parse_program(r#"workflow f() -> String { let x = js (function(){}) ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::JsError(_)));
+        assert!(err.to_string().contains("function"));
+    }
+
+    #[tokio::test]
+    async fn js_symbol_error() {
+        let prog = parse_program(r#"workflow f() -> String { let x = js Symbol("s") ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::JsError(_)));
+        assert!(err.to_string().contains("Symbol"));
+    }
+
+    #[tokio::test]
+    async fn js_syntax_error_includes_code() {
+        let prog = parse_program(r#"workflow f() -> Size { let x: Size = js @@@ ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(matches!(err, InterpreterError::JsError(_)));
+        // The error message should include the failing JS code
+        assert!(err.to_string().contains("@@@"));
+    }
+
+    #[tokio::test]
+    async fn js_valid_number_ok() {
+        let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 2 + 3 ; x }"#);
+        let mut interp = Interpreter::new(make_ctx(vec![]));
+        let result = interp.run(&prog).await.unwrap();
+        // JS numbers may be returned as integer or float representation
+        assert_eq!(result.as_f64().unwrap(), 5.0);
     }
 }
