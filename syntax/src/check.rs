@@ -82,6 +82,12 @@ pub enum TypeError {
         span: Span,
     },
 
+    #[error("expected array type, found `{found}`")]
+    NotAnArray {
+        found: String,
+        span: Span,
+    },
+
     #[error("condition must be Bool, found `{found}`")]
     NonBoolCondition {
         found: String,
@@ -318,11 +324,9 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
                     let _body_ty = infer(env, body)?;
                     Ok(Type::Schema)
                 }
-                other => Err(TypeError::TypeMismatch {
-                    expected: "iterable collection (Schema)".to_string(),
+                other => Err(TypeError::NotAnArray {
                     found: other.to_string(),
                     span: span_of(collection),
-                    context: None,
                 }),
             }
         }
@@ -348,7 +352,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
 /// Check an expression against an expected type: `Γ ⊢ e ⇐ T`.
 ///
 /// Bidirectional: first try to synthesize, then check subtyping (subsumption).
-/// Special cases: tool oracle, empty arrays, and if/while propagation.
+/// Special cases: tool oracle, if/while propagation.
 pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), TypeError> {
     let expected = resolve(env, expected)?;
 
@@ -391,11 +395,9 @@ pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), Type
                 return Ok(());
             }
             other => {
-                return Err(TypeError::TypeMismatch {
-                    expected: "iterable collection (Schema)".to_string(),
+                return Err(TypeError::NotAnArray {
                     found: other.to_string(),
                     span: span_of(collection),
-                    context: None,
                 });
             }
         }
@@ -536,8 +538,20 @@ fn span_of(expr: &Expr) -> Span {
 
 /// Convert a runtime `SchemaType` into a compile-time `Type`.
 ///
-/// All schemas map to the opaque `Schema` type — structural details are
-/// handled at runtime via JSON Schema validation, not at compile time.
-pub fn schema_to_type(_schema: &types::SchemaType) -> Type {
-    Type::Schema
+/// This is the bridge for gradual typing: when a `Schema`-typed value is
+/// produced at runtime, we convert it to a concrete `Type` and re-typecheck
+/// the remainder of the workflow body.
+pub fn schema_to_type(schema: &types::SchemaType) -> Type {
+    use types::SchemaType;
+    match schema {
+        SchemaType::Null => Type::Unit,
+        SchemaType::Boolean => Type::Bool,
+        SchemaType::Integer { .. } => Type::Size,
+        SchemaType::Number { .. } => Type::Size,
+        SchemaType::String { .. } => Type::String,
+        SchemaType::Enum(_) => Type::String,
+        SchemaType::Array { .. } => Type::Schema,
+        SchemaType::Object { .. } => Type::Schema,
+        SchemaType::Ref => Type::Schema,
+    }
 }
