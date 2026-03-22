@@ -401,6 +401,35 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             span: js.span,
         }),
 
+        // --- Eval: eval func(args) — call a first-class workflow ---
+        Expr::Eval { func, args } => {
+            let func_ty = infer(env, func)?;
+            let func_ty = resolve(env, &func_ty)?;
+            match func_ty {
+                // Arrow type: check args and return result type
+                Type::Arrow(param_ty, ret_ty) => {
+                    if args.len() != 1 {
+                        return Err(TypeError::TypeMismatch {
+                            expected: format!("1 argument of type {param_ty}"),
+                            found: format!("{} arguments", args.len()),
+                            span: span_of(func),
+                            context: None,
+                        });
+                    }
+                    check(env, &args[0], &param_ty)?;
+                    Ok(*ret_ty)
+                }
+                // Schema-typed: deferred (gradual typing)
+                Type::Schema => Ok(Type::Schema),
+                other => Err(TypeError::TypeMismatch {
+                    expected: "function type (A -> B)".to_string(),
+                    found: other.to_string(),
+                    span: span_of(func),
+                    context: None,
+                }),
+            }
+        }
+
         // --- If ---
         Expr::If { cond, then_body, else_body } => {
             // Bidirectional: check condition against Bool (enables `if (tool "...") { }`)

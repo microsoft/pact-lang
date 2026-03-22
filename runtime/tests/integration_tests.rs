@@ -1331,3 +1331,33 @@ async fn interp_mixed_hadl_and_js() {
 ", vec!["ok".to_string()]).await;
     assert_eq!(result, JsonValue::String("ok".into()));
 }
+
+// ─── First-class workflow eval ────────────────────────────────────────
+
+#[tokio::test]
+async fn eval_workflow_from_json() {
+    // Create a workflow AST as JSON via js, then eval it
+    let result = run(
+"workflow f() -> String {
+    let wf: (String -> String) = js {
+        ({
+            \"pragmas\": [],
+            \"declarations\": [{
+                \"Workflow\": {
+                    \"name\": { \"name\": \"greet\", \"span\": { \"start\": 0, \"end\": 0 } },
+                    \"params\": [{
+                        \"name\": { \"name\": \"name\", \"span\": { \"start\": 0, \"end\": 0 } },
+                        \"ty\": \"String\"
+                    }],
+                    \"ret_type\": \"String\",
+                    \"body\": { \"Var\": { \"name\": \"name\", \"span\": { \"start\": 0, \"end\": 0 } } }
+                }
+            }]
+        })
+    }
+    eval wf(\"World\")
+}
+", vec![]).await;
+    assert!(result.is_ok(), "eval workflow should work: {:?}", result);
+    assert_eq!(result.unwrap(), JsonValue::String("World".into()));
+}

@@ -77,6 +77,7 @@ expr_atom = {
   | for_expr
   | while_expr
   | if_expr
+  | eval_expr
   | js_expr
   | user_expr
   | tool_expr
@@ -114,6 +115,11 @@ agent_expr = { "agent" ~ string_lit ~ as_clause? }
 as_clause  = { "as" ~ string_lit }
 prompt     = { string_lit }
 
+// --- Workflow evaluation ---
+
+eval_expr = { "eval" ~ expr_primary ~ "(" ~ eval_args? ~ ")" }
+eval_args = { expr ~ ("," ~ expr)* }
+
 // --- JavaScript interop ---
 
 js_expr = { "js" ~ (js_block | js_inline) }
@@ -150,7 +156,7 @@ ident = @{ !reserved ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 
 reserved = {
     ("workflow" | "type" | "let" | "var" | "for" | "in" | "while" | "if" | "else"
-    | "user" | "tool" | "agent" | "js" | "as" | "true" | "false"
+    | "user" | "tool" | "agent" | "js" | "eval" | "as" | "true" | "false"
     | "String" | "Size" | "Bool" | "Schema")
     ~ !(ASCII_ALPHANUMERIC | "_")
 }

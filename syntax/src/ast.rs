@@ -1,3 +1,4 @@
+use serde::{Serialize, Deserialize};
 use std::fmt;
 
 // ---------------------------------------------------------------------------
@@ -5,7 +6,7 @@ use std::fmt;
 // ---------------------------------------------------------------------------
 
 /// A source location span (byte offsets into the source text).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -27,28 +28,28 @@ impl Span {
 // ---------------------------------------------------------------------------
 
 /// A complete HADL program: pragmas followed by declarations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Program {
     pub pragmas: Vec<Pragma>,
     pub declarations: Vec<Declaration>,
 }
 
 /// A pragma directive, e.g. `@policy "path/to/policy.json"`
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Pragma {
     Policy(LitStr),
     Retries(u64),
 }
 
 /// A top-level declaration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Declaration {
     Workflow(WorkflowDecl),
     Type(TypeDecl),
 }
 
 /// `workflow name(params) -> type { expr }`
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowDecl {
     pub name: Ident,
     pub params: Vec<Param>,
@@ -57,14 +58,14 @@ pub struct WorkflowDecl {
 }
 
 /// `type name = type`
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeDecl {
     pub name: Ident,
     pub ty: Type,
 }
 
 /// A named parameter: `name: type`
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Param {
     pub name: Ident,
     pub ty: Type,
@@ -74,13 +75,13 @@ pub struct Param {
 // Identifiers and literals
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ident {
     pub name: String,
     pub span: Span,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LitStr {
     pub value: String,
     pub span: Span,
@@ -89,7 +90,7 @@ pub struct LitStr {
 }
 
 /// A segment of an interpolated string.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum StringPart {
     /// Plain text.
     Literal(String),
@@ -103,7 +104,7 @@ pub enum StringPart {
 // Types
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Type {
     /// `()` — the unit type for void expressions
     Unit,
@@ -126,7 +127,7 @@ pub enum Type {
 }
 
 /// A field in a record type: `name: type`
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Field {
     pub name: Ident,
     pub ty: Type,
@@ -136,7 +137,7 @@ pub struct Field {
 // Expressions
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Expr {
     // --- Literals ---
     /// `"hello"`
@@ -174,6 +175,10 @@ pub enum Expr {
     /// `js <expression>` — evaluate JavaScript and return a HADL value
     Js(JsExpr),
 
+    // --- Workflow evaluation ---
+    /// `eval wf(arg1, arg2)` — evaluate a first-class workflow value
+    Eval { func: Box<Expr>, args: Vec<Expr> },
+
     // --- Data constructors ---
     /// `[a, b, c]`
     Array(Vec<Expr>),
@@ -208,21 +213,21 @@ pub enum Expr {
 }
 
 /// A field initializer in a record expression: `name = expr`
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldInit {
     pub name: Ident,
     pub value: Expr,
 }
 
 /// The argument to a prompt: a string literal with `{var}` interpolation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Prompt {
     /// `"string literal"` with `{var}` interpolation
     Lit(LitStr),
 }
 
 /// A JavaScript expression embedded in HADL.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsExpr {
     pub code: String,
     pub span: Span,

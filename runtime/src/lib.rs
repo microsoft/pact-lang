@@ -375,13 +375,41 @@ impl<I: InputProvider> Interpreter<I> {
                 let result = self.js.eval(&code, &env_map)
                     .map_err(InterpreterError::JsError)?;
                 self.js.writeback_mutable(&mut env_map);
-                // Apply writeback changes to environment
                 for (name, (value, mutable)) in env_map {
                     if mutable {
                         self.env.bind(name, value, true);
                     }
                 }
                 Ok(result)
+            }
+
+            // --- Eval: call a first-class workflow ---
+            Expr::Eval { func, args } => {
+                let wf_val = self.eval(func).await?;
+                // Deserialize the JSON workflow AST into a Program
+                let wf_program: syntax::Program = serde_json::from_value(wf_val.clone())
+                    .map_err(|e| InterpreterError::TypeMismatch(
+                        format!("failed to deserialize workflow: {e}")
+                    ))?;
+                // Find the workflow declaration
+                let wf_decl = wf_program.declarations.iter().find_map(|d| match d {
+                    Declaration::Workflow(w) => Some(w),
+                    _ => None,
+                }).ok_or_else(|| InterpreterError::TypeMismatch(
+                    "workflow value contains no workflow declaration".into()
+                ))?;
+                // Evaluate args and bind to workflow params
+                if args.len() != wf_decl.params.len() {
+                    return Err(InterpreterError::TypeMismatch(format!(
+                        "eval: expected {} args, got {}", wf_decl.params.len(), args.len()
+                    )));
+                }
+                for (param, arg_expr) in wf_decl.params.iter().zip(args.iter()) {
+                    let arg_val = self.eval(arg_expr).await?;
+                    self.env.bind(param.name.name.clone(), arg_val, false);
+                }
+                // Evaluate the workflow body in current context (closure semantics)
+                self.eval(&wf_decl.body).await
             }
 
             // --- If ---

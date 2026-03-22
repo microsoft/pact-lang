@@ -278,6 +278,7 @@ fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
         Rule::for_expr => build_for_expr(inner),
         Rule::while_expr => build_while_expr(inner),
         Rule::if_expr => build_if_expr(inner),
+        Rule::eval_expr => build_eval_expr(inner),
         Rule::js_expr => build_js_expr(inner),
         Rule::user_expr => build_user_expr(inner),
         Rule::tool_expr => build_tool_expr(inner),
@@ -355,6 +356,20 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     };
 
     Ok(Expr::If { cond: Box::new(cond), then_body: Box::new(then_body), else_body })
+}
+
+fn build_eval_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
+    let mut inner = pair.into_inner();
+    let func = build_expr_primary(next_pair(&mut inner, "eval function")?)?;
+    let mut args = Vec::new();
+    if let Some(args_pair) = inner.next() {
+        if args_pair.as_rule() == Rule::eval_args {
+            for arg in args_pair.into_inner() {
+                args.push(build_expr(arg)?);
+            }
+        }
+    }
+    Ok(Expr::Eval { func: Box::new(func), args })
 }
 
 fn build_js_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
