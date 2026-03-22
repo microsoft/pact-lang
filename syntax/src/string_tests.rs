@@ -29,46 +29,6 @@ workflow test() -> String {
     }
 
     #[test]
-    fn test_empty_array() {
-        let src = r#"
-workflow test() -> [String] {
-    []
-}
-"#;
-        match parse_program(src) {
-            Ok(_) => println!("✓ Empty array"),
-            Err(e) => println!("✗ Empty array: {}", e),
-        }
-    }
-
-    #[test]
-    fn test_trailing_comma_in_array() {
-        let src = r#"
-workflow test() -> [String] {
-    ["a", "b",]
-}
-"#;
-        match parse_program(src) {
-            Ok(_) => println!("✓ Trailing comma in array (unexpected)"),
-            Err(_) => println!("✓ Trailing comma rejected"),
-        }
-    }
-
-    #[test]
-    fn test_trailing_comma_in_record() {
-        let src = r#"
-workflow test() -> String {
-    let r = { x = 1, y = 2, }
-    ""
-}
-"#;
-        match parse_program(src) {
-            Ok(_) => println!("✓ Trailing comma in record (unexpected)"),
-            Err(_) => println!("✓ Trailing comma rejected"),
-        }
-    }
-
-    #[test]
     fn test_comments() {
         let src = r#"
 // Top level comment

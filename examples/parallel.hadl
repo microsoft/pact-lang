@@ -1,6 +1,6 @@
 workflow parallel_demo() -> Size {
     let x = user "Enter a number:"
-    let doubled: Size = tool "Compute {x} * 2"
-    let shifted: Size = tool "Compute {x} + 10"
-    tool "Compute {doubled} + {shifted}"
+    let doubled: Size = tool "Compute `x` * 2"
+    let shifted: Size = tool "Compute `x` + 10"
+    tool "Compute `doubled` + `shifted`"
 }

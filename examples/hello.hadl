@@ -1,5 +1,5 @@
 workflow hello() -> String {
     let name = user "What is your name?"
-    let greeting: String = tool "Generate a warm, personalized greeting for {name}"
-    user "Here you go: {greeting}"
+    let greeting: String = tool "Generate a warm, personalized greeting for `name`"
+    user "Here you go: `greeting`"
 }

@@ -16,14 +16,14 @@ workflow schema_demo() -> String {
     let person: user_schema = tool "Generate a sample user named Alice who is 30 and active"
 
     // Step 3: Access fields — validated against the generated schema
-    user "Got user: {person.name}, age {person.age}"
+    user "Got user: `person.name`, age `person.age`"
 
     // Step 4: Schema in a for loop — re-evaluated each iteration
-    let table_names = ["users", "products"]
+    let table_names = js ["users", "products"]
     for table_name in table_names {
-        let table_schema: Schema = tool "Generate a schema for a {table_name} table"
-        let row: table_schema = tool "Generate a sample row for {table_name}"
-        user "Sample {table_name} row: {row}"
+        let table_schema: Schema = tool "Generate a schema for a `table_name` table"
+        let row: table_schema = tool "Generate a sample row for `table_name`"
+        user "Sample `table_name` row: `row`"
     }
 
     "done"

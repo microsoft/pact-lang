@@ -134,19 +134,6 @@ async fn eval_user_prompt() {
 }
 
 #[tokio::test]
-async fn eval_interpolation() {
-    let prog = parse_program(r#"
-        workflow f() -> String {
-            let name = "world"
-            user "Hello {name}!"
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec!["ok".into()]));
-    // Just check it doesn't crash — the prompt should be "Hello world!"
-    let _ = interp.run(&prog, &HashMap::new()).await.unwrap();
-}
-
-#[tokio::test]
 async fn eval_seq() {
     let prog = parse_program(r#"
         workflow f() -> Size {

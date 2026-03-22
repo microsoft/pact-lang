@@ -1,11 +1,11 @@
 workflow research() -> String {
     let topic = user "What topic should we research?"
-    let queries: [String] = tool "Generate 3 search queries for: {topic}"
+    let queries: Schema = tool "Generate 3 search queries for: `topic`"
     for query in queries {
-        let result: String = tool "Search and summarize: {query}"
-        user "Found: {result}"
+        let result: String = tool "Search and summarize: `query`"
+        user "Found: `result`"
     }
-    let synthesis: String = tool "Synthesize all findings into a coherent summary about: {topic}"
-    user "Research complete!\n{synthesis}"
+    let synthesis: String = tool "Synthesize all findings into a coherent summary about: `topic`"
+    user "Research complete!\n`synthesis`"
     synthesis
 }

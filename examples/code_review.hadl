@@ -1,9 +1,9 @@
 workflow code_review() -> String {
     let diff = user "Paste the git diff to review:"
-    let files: [String] = tool "Extract the list of changed file paths from this diff: {diff}"
+    let files: Schema = tool "Extract the list of changed file paths from this diff: `diff`"
     for file in files {
-        let review: String = tool "Review changes to {file} in this diff: {diff}"
-        user "Review for {file}: {review}"
+        let review: String = tool "Review changes to `file` in this diff: `diff`"
+        user "Review for `file`: `review`"
     }
     tool "Summarize the overall review of all files"
 }

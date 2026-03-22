@@ -54,6 +54,11 @@ fn roundtrip(filename: &str) {
 #[test] fn roundtrip_js_demo() { roundtrip("js_demo.hadl"); }
 #[test] fn roundtrip_live_demo() { roundtrip("live_demo.hadl"); }
 #[test] fn roundtrip_schema_demo() { roundtrip("schema_demo.hadl"); }
+#[test] fn roundtrip_booking() { roundtrip("booking.hadl"); }
+#[test] fn roundtrip_car_advisor() { roundtrip("car_advisor.hadl"); }
+#[test] fn roundtrip_data_access() { roundtrip("data_access.hadl"); }
+#[test] fn roundtrip_library() { roundtrip("library.hadl"); }
+#[test] fn roundtrip_vacation() { roundtrip("vacation.hadl"); }
 
 // ---------------------------------------------------------------------------
 // JSON format documentation test

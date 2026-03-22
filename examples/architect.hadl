@@ -1,14 +1,14 @@
 workflow architect() -> String {
     let request = user "What kind of workflow do you want to create?"
     var approved: Bool = false
-    var wf: String = tool "Generate a HADL workflow for: {request}"
+    var wf: String = tool "Generate a HADL workflow for: `request`"
     while (approved != true) {
-        let feedback = user "Does this look ok? (yes to save, or provide feedback)\n{wf}"
-        approved = tool "Did the user approve? {feedback}"
+        let feedback = user "Does this look ok? (yes to save, or provide feedback)\n`wf`"
+        approved = tool "Did the user approve? `feedback`"
         if (approved != true) {
-            wf = tool "Revise the workflow based on feedback: {feedback}"
+            wf = tool "Revise the workflow based on feedback: `feedback`"
         }
     }
     let save_path = user "Where to save? (e.g., ./my-workflow.json)"
-    tool "Save workflow to: {save_path}"
+    tool "Save workflow to: `save_path`"
 }

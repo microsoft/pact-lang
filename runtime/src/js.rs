@@ -81,6 +81,16 @@ impl JsRuntime {
             }
         }
     }
+
+    /// Execute raw JS code without environment injection or result conversion.
+    /// Used for injecting constructor functions from type declarations.
+    #[allow(dead_code)]
+    pub fn exec(&mut self, code: &str) -> Result<(), String> {
+        self.ctx
+            .eval(Source::from_bytes(code))
+            .map_err(|e| format!("js exec: {e}"))?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------

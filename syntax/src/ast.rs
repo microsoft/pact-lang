@@ -94,8 +94,6 @@ pub struct LitStr {
 pub enum StringPart {
     /// Plain text.
     Literal(String),
-    /// `{expr}` — a HADL expression to evaluate.
-    HadlExpr(Box<Expr>),
     /// `` `code` `` — a JavaScript expression to evaluate.
     JsExpr(String),
 }
@@ -116,21 +114,10 @@ pub enum Type {
     Bool,
     /// `Schema` (JSON Schema value)
     Schema,
-    /// `[T]`
-    Array(Box<Type>),
     /// `(T -> T)`
     Arrow(Box<Type>, Box<Type>),
-    /// `{ name: T, ... }`
-    Record(Vec<Field>),
     /// A reference to a user-defined type name.
     Named(Ident),
-}
-
-/// A field in a record type: `name: type`
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Field {
-    pub name: Ident,
-    pub ty: Type,
 }
 
 // ---------------------------------------------------------------------------
@@ -152,10 +139,6 @@ pub enum Expr {
     Let { name: Ident, ty: Option<Type>, value: Box<Expr>, mutable: bool },
     /// `name = expr` — reassign a mutable variable
     Assign { target: Ident, value: Box<Expr> },
-    /// `expr.field = expr` — assign to a record field
-    FieldAssign { base: Box<Expr>, field: Ident, value: Box<Expr> },
-    /// `expr[index] = expr` — assign to an array index
-    IndexAssign { base: Box<Expr>, index: Box<Expr>, value: Box<Expr> },
     /// `for item in collection { body }`
     For { item: Ident, collection: Box<Expr>, body: Box<Expr> },
     /// `while (cond) { body }`
@@ -179,14 +162,6 @@ pub enum Expr {
     /// `eval wf(arg1, arg2)` — evaluate a first-class workflow value
     Eval { func: Box<Expr>, args: Vec<Expr> },
 
-    // --- Data constructors ---
-    /// `[a, b, c]`
-    Array(Vec<Expr>),
-    /// `{ name = "John", age = 42 }`
-    Record(Vec<FieldInit>),
-    /// `{ base | name = "Matt" }`
-    RecordUpdate { base: Box<Expr>, updates: Vec<FieldInit> },
-
     // --- Operators ---
     /// `expr == expr`
     Eq(Box<Expr>, Box<Expr>),
@@ -200,23 +175,12 @@ pub enum Expr {
     Gt(Box<Expr>, Box<Expr>),
     /// `expr >= expr`
     Ge(Box<Expr>, Box<Expr>),
-    /// `expr[index]`
-    Index { base: Box<Expr>, index: Box<Expr> },
-    /// `expr.field`
-    FieldAccess { base: Box<Expr>, field: Ident },
 
     // --- Names & sequencing ---
     /// Variable reference
     Var(Ident),
     /// `expr ; expr ; ...` — last is the return value
     Seq(Vec<Expr>),
-}
-
-/// A field initializer in a record expression: `name = expr`
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FieldInit {
-    pub name: Ident,
-    pub value: Expr,
 }
 
 /// The argument to a prompt: a string literal with `{var}` interpolation.
@@ -245,18 +209,7 @@ impl fmt::Display for Type {
             Type::Size => write!(f, "Size"),
             Type::Bool => write!(f, "Bool"),
             Type::Schema => write!(f, "Schema"),
-            Type::Array(inner) => write!(f, "[{inner}]"),
             Type::Arrow(a, r) => write!(f, "({a} -> {r})"),
-            Type::Record(fields) => {
-                write!(f, "{{ ")?;
-                for (i, field) in fields.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}: {}", field.name.name, field.ty)?;
-                }
-                write!(f, " }}")
-            }
             Type::Named(ident) => write!(f, "{}", ident.name),
         }
     }

@@ -2,10 +2,10 @@
 
 workflow permissions_demo() -> String {
     let admin_result: String = tool "Query data.db for all user records" as "db_admin"
-    user "DB Admin got: {admin_result}"
+    user "DB Admin got: `admin_result`"
 
     let hacker_result: String = tool "Read sensitive data from data.db" as "hacker"
-    user "Hacker got: {hacker_result}"
+    user "Hacker got: `hacker_result`"
 
     "done"
 }
