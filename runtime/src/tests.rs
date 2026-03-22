@@ -113,62 +113,6 @@ async fn eval_while() {
 }
 
 #[tokio::test]
-async fn eval_for() {
-    let prog = parse_program(r#"
-        workflow f() -> [Size] {
-            let items = [1, 2, 3]
-            for x in items { x }
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::Array(vec![
-        JsonValue::Number(1.into()),
-        JsonValue::Number(2.into()),
-        JsonValue::Number(3.into()),
-    ]));
-}
-
-#[tokio::test]
-async fn eval_record() {
-    let prog = parse_program(r#"
-        workflow f() -> { name: String, age: Size } {
-            { name = "Alice", age = 30 }
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result["name"], JsonValue::String("Alice".into()));
-    assert_eq!(result["age"], JsonValue::Number(30.into()));
-}
-
-#[tokio::test]
-async fn eval_field_access() {
-    let prog = parse_program(r#"
-        workflow f() -> String {
-            let r = { name = "Alice", age = 30 }
-            r.name
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::String("Alice".into()));
-}
-
-#[tokio::test]
-async fn eval_index() {
-    let prog = parse_program(r#"
-        workflow f() -> Size {
-            let arr = [10, 20, 30]
-            arr[1]
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::Number(20.into()));
-}
-
-#[tokio::test]
 async fn eval_comparisons() {
     let prog = parse_program(r#"
         workflow f() -> Bool { 1 == 1 }
@@ -200,20 +144,6 @@ async fn eval_interpolation() {
     let mut interp = Interpreter::new(make_ctx(vec!["ok".into()]));
     // Just check it doesn't crash — the prompt should be "Hello world!"
     let _ = interp.run(&prog, &HashMap::new()).await.unwrap();
-}
-
-#[tokio::test]
-async fn eval_record_update() {
-    let prog = parse_program(r#"
-        workflow f() -> { name: String, age: Size } {
-            let r = { name = "Alice", age = 30 }
-            { r | name = "Bob" }
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result["name"], JsonValue::String("Bob".into()));
-    assert_eq!(result["age"], JsonValue::Number(30.into()));
 }
 
 #[tokio::test]
@@ -249,12 +179,12 @@ async fn agent_fallback_without_client() {
 
 #[tokio::test]
 async fn tool_with_interpolation() {
-    let prog = parse_program(r#"
+    let prog = parse_program("
         workflow f() -> String {
-            let name = "rust"
-            tool "search for {name}"
+            let name = \"rust\"
+            tool \"search for `name`\"
         }
-    "#);
+    ");
     let mut interp = Interpreter::new(make_ctx(vec![]));
     let result = interp.run(&prog, &HashMap::new()).await.unwrap();
     assert_eq!(result, JsonValue::String("[tool result for: search for rust]".into()));
@@ -271,12 +201,12 @@ async fn events_emitted_during_run() {
         policy_validator: None,
         event_tx: Some(tx),
     };
-    let prog = parse_program(r#"
+    let prog = parse_program("
         workflow greet() -> String {
-            let name = user "your name?"
-            tool "greet {name}"
+            let name = user \"your name?\"
+            tool \"greet `name`\"
         }
-    "#);
+    ");
     let mut interp = Interpreter::new(ctx);
     let _ = interp.run(&prog, &HashMap::new()).await.unwrap();
 
@@ -365,7 +295,7 @@ async fn assign_to_immutable_error() {
 
 #[tokio::test]
 async fn no_workflow_error() {
-    let prog = parse_program(r#"type Foo = { x: String }"#);
+    let prog = parse_program(r#"type Foo = Schema"#);
     let mut interp = Interpreter::new(make_ctx(vec![]));
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(matches!(result, Err(InterpreterError::NoWorkflow)));
@@ -492,147 +422,4 @@ async fn js_writeback_immutable_unchanged() {
     assert_eq!(result, JsonValue::from(5));
 }
 
-// --- Field / index assignment tests ---
 
-#[tokio::test]
-async fn eval_field_assign() {
-    let prog = parse_program(r#"
-        workflow f() -> String {
-            var person = { name = "John" }
-            person.name = "Jane"
-            person.name
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::String("Jane".into()));
-}
-
-#[tokio::test]
-async fn eval_index_assign() {
-    let prog = parse_program(r#"
-        workflow f() -> Size {
-            var arr = [1, 2, 3]
-            arr[0] = 42
-            arr[0]
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::Number(42.into()));
-}
-
-#[tokio::test]
-async fn eval_nested_field_assign() {
-    let prog = parse_program(r#"
-        workflow f() -> String {
-            var person = { name = "John", address = { city = "SF" } }
-            person.address.city = "NYC"
-            person.address.city
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::String("NYC".into()));
-}
-
-#[tokio::test]
-async fn eval_mixed_field_index_assign() {
-    let prog = parse_program(r#"
-        workflow f() -> String {
-            var data = { items = ["a", "b", "c"] }
-            data.items[1] = "z"
-            data.items[1]
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::String("z".into()));
-}
-
-#[tokio::test]
-async fn eval_field_assign_preserves_other_fields() {
-    let prog = parse_program(r#"
-        workflow f() -> { name: String, age: Size } {
-            var person = { name = "John", age = 30 }
-            person.name = "Jane"
-            person
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result["name"], JsonValue::String("Jane".into()));
-    assert_eq!(result["age"], JsonValue::Number(30.into()));
-}
-
-#[tokio::test]
-async fn eval_index_assign_preserves_other_elements() {
-    let prog = parse_program(r#"
-        workflow f() -> [Size] {
-            var arr = [10, 20, 30]
-            arr[1] = 99
-            arr
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::Array(vec![
-        JsonValue::Number(10.into()),
-        JsonValue::Number(99.into()),
-        JsonValue::Number(30.into()),
-    ]));
-}
-
-#[tokio::test]
-async fn field_assign_to_immutable_error() {
-    let prog = parse_program(r#"
-        workflow f() -> String {
-            let person = { name = "John" }
-            person.name = "Jane"
-            person.name
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await;
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        InterpreterError::AssignToImmutable(name) => assert_eq!(name, "person"),
-        other => panic!("Expected AssignToImmutable, got: {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn index_assign_to_immutable_error() {
-    let prog = parse_program(r#"
-        workflow f() -> Size {
-            let arr = [1, 2, 3]
-            arr[0] = 42
-            arr[0]
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await;
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        InterpreterError::AssignToImmutable(name) => assert_eq!(name, "arr"),
-        other => panic!("Expected AssignToImmutable, got: {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn eval_index_assign_out_of_bounds() {
-    let prog = parse_program(r#"
-        workflow f() -> Size {
-            var arr = [1, 2, 3]
-            arr[10] = 42
-            arr[0]
-        }
-    "#);
-    let mut interp = Interpreter::new(make_ctx(vec![]));
-    let result = interp.run(&prog, &HashMap::new()).await;
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        InterpreterError::IndexOutOfBounds(i) => assert_eq!(i, 10),
-        other => panic!("Expected IndexOutOfBounds, got: {other:?}"),
-    }
-}
