@@ -148,16 +148,6 @@ fn build_type(pair: pest::iterators::Pair<Rule>) -> Result<Type, String> {
         Rule::ty_size => Ok(Type::Size),
         Rule::ty_bool => Ok(Type::Bool),
         Rule::ty_schema => Ok(Type::Schema),
-        Rule::ty_array => {
-            let inner_ty = build_type(first_inner(inner)?)?;
-            Ok(Type::Array(Box::new(inner_ty)))
-        }
-        Rule::ty_record => {
-            let fields: Result<Vec<_>, _> = inner.into_inner()
-                .map(build_field)
-                .collect();
-            Ok(Type::Record(fields?))
-        }
         Rule::ty_named => {
             let ident = build_ident(first_inner(inner)?)?;
             Ok(Type::Named(ident))
@@ -173,29 +163,12 @@ fn build_type_atom(pair: pest::iterators::Pair<Rule>) -> Result<Type, String> {
         Rule::ty_size => Ok(Type::Size),
         Rule::ty_bool => Ok(Type::Bool),
         Rule::ty_schema => Ok(Type::Schema),
-        Rule::ty_array => {
-            let inner_ty = build_type(first_inner(pair)?)?;
-            Ok(Type::Array(Box::new(inner_ty)))
-        }
-        Rule::ty_record => {
-            let fields: Result<Vec<_>, _> = pair.into_inner()
-                .map(build_field)
-                .collect();
-            Ok(Type::Record(fields?))
-        }
         Rule::ty_named => {
             let ident = build_ident(first_inner(pair)?)?;
             Ok(Type::Named(ident))
         }
         _ => Err(format!("Unexpected type atom: {:?}", pair.as_rule())),
     }
-}
-
-fn build_field(pair: pest::iterators::Pair<Rule>) -> Result<Field, String> {
-    let mut inner = pair.into_inner();
-    let name = build_ident(next_pair(&mut inner, "field name")?)?;
-    let ty = build_type(next_pair(&mut inner, "field type")?)?;
-    Ok(Field { name, ty })
 }
 
 // ---------------------------------------------------------------------------
@@ -217,12 +190,12 @@ fn build_expr_seq(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
 
 fn build_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let mut inner = pair.into_inner().peekable();
-    let left = build_expr_primary(next_pair_from(&mut inner, "expr primary")?)?;
+    let left = build_expr_atom(next_pair_from(&mut inner, "expr atom")?)?;
 
     // Check for comparison operator
     if let Some(op_pair) = inner.next() {
         if op_pair.as_rule() == Rule::cmp_op {
-            let right = build_expr_primary(next_pair_from(&mut inner, "comparison rhs")?)?;
+            let right = build_expr_atom(next_pair_from(&mut inner, "comparison rhs")?)?;
             let op = op_pair.as_str();
             let left = Box::new(left);
             let right = Box::new(right);
@@ -241,35 +214,6 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     Ok(left)
 }
 
-fn build_expr_primary(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
-    let mut inner = pair.into_inner();
-    let atom = next_pair(&mut inner, "expr atom")?;
-    let mut expr = build_expr_atom(atom)?;
-
-    // Apply postfix operators
-    for postfix in inner {
-        match postfix.as_rule() {
-            Rule::postfix => {
-                let op = first_inner(postfix)?;
-                match op.as_rule() {
-                    Rule::field_access => {
-                        let field = build_ident(first_inner(op)?)?;
-                        expr = Expr::FieldAccess { base: Box::new(expr), field };
-                    }
-                    Rule::index_access => {
-                        let index = build_expr(first_inner(op)?)?;
-                        expr = Expr::Index { base: Box::new(expr), index: Box::new(index) };
-                    }
-                    _ => return Err(format!("Unknown postfix: {:?}", op.as_rule())),
-                }
-            }
-            _ => return Err(format!("Expected postfix, got: {:?}", postfix.as_rule())),
-        }
-    }
-
-    Ok(expr)
-}
-
 fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let inner = first_inner(pair)?;
     match inner.as_rule() {
@@ -283,9 +227,6 @@ fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
         Rule::user_expr => build_user_expr(inner),
         Rule::tool_expr => build_tool_expr(inner),
         Rule::agent_expr => build_agent_expr(inner),
-        Rule::record_update => build_record_update(inner),
-        Rule::record_expr => build_record_expr(inner),
-        Rule::array_expr => build_array_expr(inner),
         Rule::paren_expr => build_expr(first_inner(inner)?),
         Rule::string_lit => {
             let s = build_string(inner)?;
@@ -360,7 +301,7 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
 
 fn build_eval_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let mut inner = pair.into_inner();
-    let func = build_expr_primary(next_pair(&mut inner, "eval function")?)?;
+    let func = build_expr_atom(next_pair(&mut inner, "eval function")?)?;
     let mut args = Vec::new();
     if let Some(args_pair) = inner.next() {
         if args_pair.as_rule() == Rule::eval_args {
@@ -417,87 +358,12 @@ fn build_agent_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     Ok(Expr::Agent { prompt, principal })
 }
 
-fn build_record_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
-    let fields: Result<Vec<_>, _> = pair.into_inner()
-        .map(build_field_init)
-        .collect();
-    Ok(Expr::Record(fields?))
-}
-
-fn build_record_update(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
-    let mut inner = pair.into_inner();
-    let base = build_expr_primary(next_pair(&mut inner, "record update base")?)?;
-    let updates: Result<Vec<_>, _> = inner.map(build_field_init).collect();
-    Ok(Expr::RecordUpdate { base: Box::new(base), updates: updates? })
-}
-
-fn build_array_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
-    let elems: Result<Vec<_>, _> = pair.into_inner()
-        .map(build_expr)
-        .collect();
-    Ok(Expr::Array(elems?))
-}
-
 fn build_assign_or_var(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let mut inner = pair.into_inner().peekable();
     let ident_pair = next_pair_from(&mut inner, "ident")?;
     let ident = build_ident(ident_pair)?;
 
-    // Collect any postfix operators (present for field/index assignment)
-    let mut postfixes = Vec::new();
-    while inner.peek().map(|p| p.as_rule()) == Some(Rule::postfix) {
-        postfixes.push(inner.next().unwrap());
-    }
-
-    if !postfixes.is_empty() {
-        // Field/index assignment: ident ~ postfix+ ~ "=" ~ expr
-        let value_pair = next_pair_from(&mut inner, "assignment value")?;
-        let value = build_expr(value_pair)?;
-
-        // Build intermediate access chain from all-but-last postfix,
-        // then use the last postfix to determine FieldAssign vs IndexAssign.
-        let mut base = Expr::Var(ident);
-        let last_idx = postfixes.len() - 1;
-        for (i, postfix) in postfixes.into_iter().enumerate() {
-            let op = first_inner(postfix)?;
-            if i < last_idx {
-                // Intermediate postfix → read access
-                match op.as_rule() {
-                    Rule::field_access => {
-                        let field = build_ident(first_inner(op)?)?;
-                        base = Expr::FieldAccess { base: Box::new(base), field };
-                    }
-                    Rule::index_access => {
-                        let index = build_expr(first_inner(op)?)?;
-                        base = Expr::Index { base: Box::new(base), index: Box::new(index) };
-                    }
-                    _ => return Err(format!("Unknown postfix: {:?}", op.as_rule())),
-                }
-            } else {
-                // Last postfix → assignment
-                match op.as_rule() {
-                    Rule::field_access => {
-                        let field = build_ident(first_inner(op)?)?;
-                        return Ok(Expr::FieldAssign {
-                            base: Box::new(base),
-                            field,
-                            value: Box::new(value),
-                        });
-                    }
-                    Rule::index_access => {
-                        let index = build_expr(first_inner(op)?)?;
-                        return Ok(Expr::IndexAssign {
-                            base: Box::new(base),
-                            index: Box::new(index),
-                            value: Box::new(value),
-                        });
-                    }
-                    _ => return Err(format!("Unknown postfix: {:?}", op.as_rule())),
-                }
-            }
-        }
-        unreachable!("postfixes is non-empty")
-    } else if let Some(value_pair) = inner.next() {
+    if let Some(value_pair) = inner.next() {
         // Assignment: ident = expr
         let value = build_expr(value_pair)?;
         Ok(Expr::Assign { target: ident, value: Box::new(value) })
@@ -505,13 +371,6 @@ fn build_assign_or_var(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String
         // Variable reference
         Ok(Expr::Var(ident))
     }
-}
-
-fn build_field_init(pair: pest::iterators::Pair<Rule>) -> Result<FieldInit, String> {
-    let mut inner = pair.into_inner();
-    let name = build_ident(next_pair(&mut inner, "field init name")?)?;
-    let value = build_expr(next_pair(&mut inner, "field init value")?)?;
-    Ok(FieldInit { name, value })
 }
 
 // ---------------------------------------------------------------------------
@@ -541,14 +400,14 @@ fn build_string(pair: pest::iterators::Pair<Rule>) -> Result<LitStr, String> {
         .replace("\\\\", "\\")
         .replace("\\\"", "\"");
 
-    // Parse interpolation parts: {hadl_expr} and `js_expr`
+    // Parse interpolation parts: `js_expr`
     let parts = parse_string_parts(&value)?;
 
     Ok(LitStr { value, span, parts })
 }
 
 /// Parse a string into interpolation parts.
-/// `{expr}` → HadlExpr, `` `code` `` → JsExpr, everything else → Literal.
+/// `` `code` `` → JsExpr, everything else → Literal.
 fn parse_string_parts(s: &str) -> Result<Vec<StringPart>, String> {
     let mut parts = Vec::new();
     let mut literal = String::new();
@@ -556,27 +415,6 @@ fn parse_string_parts(s: &str) -> Result<Vec<StringPart>, String> {
 
     while let Some(ch) = chars.next() {
         match ch {
-            '{' => {
-                // Flush literal
-                if !literal.is_empty() {
-                    parts.push(StringPart::Literal(std::mem::take(&mut literal)));
-                }
-                // Collect until matching '}'
-                let mut depth = 1;
-                let mut expr_str = String::new();
-                for c in chars.by_ref() {
-                    if c == '{' { depth += 1; }
-                    if c == '}' { depth -= 1; if depth == 0 { break; } }
-                    expr_str.push(c);
-                }
-                if depth != 0 {
-                    return Err("Unclosed { in string interpolation".to_string());
-                }
-                // Parse as HADL expression
-                let expr = parse_expr(&expr_str)
-                    .map_err(|e| format!("Invalid expression in {{{}}}:  {}", expr_str, e))?;
-                parts.push(StringPart::HadlExpr(Box::new(expr)));
-            }
             '`' => {
                 // Flush literal
                 if !literal.is_empty() {
