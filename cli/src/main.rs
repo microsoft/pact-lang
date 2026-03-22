@@ -137,8 +137,7 @@ async fn run_headless(
     args: HashMap<String, serde_json::Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let copilot_client = if use_copilot {
-        Some(Arc::new(CopilotClient::init(None).await
-            .map_err(|e| e.diagnostic())?))
+        Some(Arc::new(CopilotClient::init(None).await?))
     } else {
         None
     };
@@ -173,8 +172,7 @@ async fn run_tui(
     let (prompt_tx, mut prompt_rx) = mpsc::unbounded_channel::<String>();
 
     let copilot_client = if use_copilot {
-        Some(Arc::new(CopilotClient::init_with_streaming(Some(event_tx.clone()), true).await
-            .map_err(|e| e.diagnostic())?))
+        Some(Arc::new(CopilotClient::init_with_streaming(Some(event_tx.clone()), true).await?))
     } else {
         None
     };

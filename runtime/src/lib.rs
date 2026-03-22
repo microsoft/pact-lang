@@ -346,7 +346,7 @@ impl<I: InputProvider> Interpreter<I> {
                 self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
                 let result = if let Some(client) = &self.ctx.copilot_client {
                     client.tool_call(&desc).await
-                        .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
+                        .map_err(InterpreterError::CopilotError)?
                 } else {
                     JsonValue::String(format!("[tool result for: {desc}]"))
                 };
@@ -360,7 +360,7 @@ impl<I: InputProvider> Interpreter<I> {
                 self.emit(RuntimeEvent::ToolExecuting(instruction.clone()));
                 let result = if let Some(client) = &self.ctx.copilot_client {
                     client.agent_call(&instruction).await
-                        .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
+                        .map_err(InterpreterError::CopilotError)?
                 } else {
                     JsonValue::String(format!("[agent result for: {instruction}]"))
                 };
@@ -626,7 +626,7 @@ impl<I: InputProvider> Interpreter<I> {
                 let new_val = if let Some(client) = &self.ctx.copilot_client {
                     let (interpolated, _) = interpolation::interpolate_tracking(&retry_prompt, &self.env);
                     client.tool_call(&interpolated).await
-                        .map_err(|e| InterpreterError::CopilotError(e.to_string()))?
+                        .map_err(InterpreterError::CopilotError)?
                 } else {
                     // No real client — can't actually retry
                     return Err(InterpreterError::SchemaTypeError(err_msg));

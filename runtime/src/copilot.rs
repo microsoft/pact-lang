@@ -39,37 +39,6 @@ pub struct CopilotClient {
     streaming: bool,
 }
 
-/// Error from Copilot SDK operations.
-#[derive(Debug, thiserror::Error)]
-pub enum CopilotError {
-    #[error("copilot sdk error: {0}")]
-    Sdk(String),
-    #[error("copilot session error: {0}")]
-    Session(String),
-    #[error("json parse error: {0}")]
-    JsonParse(String),
-}
-
-impl CopilotError {
-    /// Return a user-friendly diagnostic message with troubleshooting steps.
-    pub fn diagnostic(&self) -> String {
-        let base = self.to_string();
-        let hint = if base.contains("not found") || base.contains("No such file") {
-            "The `copilot` binary was not found.\n\
-             Install Copilot CLI: https://docs.github.com/en/copilot/using-github-copilot/using-github-copilot-in-the-command-line"
-        } else if base.contains("auth") || base.contains("401") || base.contains("403") {
-            "Authentication failed. Try:\n  gh auth login\n  gh auth status"
-        } else if base.contains("timeout") || base.contains("timed out") {
-            "Connection timed out. Check your internet connection and try again."
-        } else if base.contains("connection") || base.contains("ECONNREFUSED") {
-            "Could not connect to Copilot service. Check your network connection."
-        } else {
-            return base;
-        };
-        format!("{base}\n\n{hint}")
-    }
-}
-
 impl CopilotClient {
     /// Initialize the Copilot SDK client and create sessions.
     ///
@@ -79,7 +48,7 @@ impl CopilotClient {
     /// Set `streaming` to `true` when using with TUI (events will be emitted).
     pub async fn init(
         event_tx: Option<mpsc::UnboundedSender<RuntimeEvent>>,
-    ) -> Result<Self, CopilotError> {
+    ) -> Result<Self, String> {
         Self::init_with_streaming(event_tx, false).await
     }
 
@@ -87,16 +56,16 @@ impl CopilotClient {
     pub async fn init_with_streaming(
         event_tx: Option<mpsc::UnboundedSender<RuntimeEvent>>,
         streaming: bool,
-    ) -> Result<Self, CopilotError> {
+    ) -> Result<Self, String> {
         let client = Client::builder()
             .use_stdio(true)
             .build()
-            .map_err(|e| CopilotError::Sdk(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
 
         client
             .start()
             .await
-            .map_err(|e| CopilotError::Sdk(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
 
         let tool_config = SessionConfig {
             system_message: Some(SystemMessageConfig {
@@ -117,12 +86,12 @@ impl CopilotClient {
         let tool_session = client
             .create_session(tool_config)
             .await
-            .map_err(|e| CopilotError::Sdk(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
 
         let agent_session = client
             .create_session(agent_config)
             .await
-            .map_err(|e| CopilotError::Sdk(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
 
         Ok(Self {
             client,
@@ -144,13 +113,13 @@ impl CopilotClient {
         &self,
         session: &copilot_sdk::Session,
         prompt: &str,
-    ) -> Result<String, CopilotError> {
+    ) -> Result<String, String> {
         let mut events = session.subscribe();
 
         session
             .send(prompt)
             .await
-            .map_err(|e| CopilotError::Session(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
 
         let mut response = String::new();
 
@@ -158,7 +127,7 @@ impl CopilotClient {
             let event = events
                 .recv()
                 .await
-                .map_err(|e| CopilotError::Session(e.to_string()))?;
+                .map_err(|e| e.to_string())?;
 
             match &event.data {
                 SessionEventData::AssistantReasoningDelta(delta) => {
@@ -175,7 +144,7 @@ impl CopilotClient {
                 }
                 SessionEventData::SessionIdle(_) => break,
                 SessionEventData::SessionError(err) => {
-                    return Err(CopilotError::Session(err.message.clone()));
+                    return Err(err.message.clone());
                 }
                 _ => {}
             }
@@ -189,11 +158,11 @@ impl CopilotClient {
         &self,
         session: &copilot_sdk::Session,
         prompt: &str,
-    ) -> Result<String, CopilotError> {
+    ) -> Result<String, String> {
         session
             .send_and_collect(prompt, None)
             .await
-            .map_err(|e| CopilotError::Session(e.to_string()))
+            .map_err(|e| e.to_string())
     }
 
     /// Send a prompt to a session, choosing streaming or headless mode.
@@ -201,7 +170,7 @@ impl CopilotClient {
         &self,
         session: &copilot_sdk::Session,
         prompt: &str,
-    ) -> Result<String, CopilotError> {
+    ) -> Result<String, String> {
         if self.streaming {
             self.send_streaming(session, prompt).await
         } else {
@@ -210,13 +179,13 @@ impl CopilotClient {
     }
 
     /// Execute a tool call: send the description as a prompt and parse the response.
-    pub async fn tool_call(&self, description: &str) -> Result<JsonValue, CopilotError> {
+    pub async fn tool_call(&self, description: &str) -> Result<JsonValue, String> {
         let response = self.send(&self.tool_session, description).await?;
         Ok(parse_response(&response))
     }
 
     /// Execute an agent call: send the instruction as a prompt and return the response.
-    pub async fn agent_call(&self, instruction: &str) -> Result<JsonValue, CopilotError> {
+    pub async fn agent_call(&self, instruction: &str) -> Result<JsonValue, String> {
         let response = self.send(&self.agent_session, instruction).await?;
         Ok(parse_response(&response))
     }
