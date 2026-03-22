@@ -1361,3 +1361,174 @@ async fn eval_workflow_from_json() {
     assert!(result.is_ok(), "eval workflow should work: {:?}", result);
     assert_eq!(result.unwrap(), JsonValue::String("World".into()));
 }
+
+#[tokio::test]
+async fn eval_workflow_no_args() {
+    // Eval a workflow that takes no parameters and returns a string literal.
+    // Uses Schema type annotation to bypass the Arrow type-checker's 1-arg requirement.
+    let result = run_ok(
+r#"workflow main() -> String {
+    let wf: Schema = js {
+        ({
+            "pragmas": [],
+            "declarations": [{
+                "Workflow": {
+                    "name": { "name": "noop", "span": { "start": 0, "end": 0 } },
+                    "params": [],
+                    "ret_type": "String",
+                    "body": { "StringLit": { "value": "hello", "span": { "start": 0, "end": 0 }, "parts": [] } }
+                }
+            }]
+        })
+    }
+    eval wf()
+}
+"#, vec![]).await;
+    assert_eq!(result, JsonValue::String("hello".into()));
+}
+
+#[tokio::test]
+async fn eval_workflow_multiple_args() {
+    // Eval a workflow that takes two parameters and returns the second one.
+    // Uses Schema type to allow multiple arguments (type-checker enforces single arg
+    // for Arrow types). The runtime checks param count matches arg count.
+    let result = run_ok(
+r#"workflow main() -> String {
+    let wf: Schema = js {
+        ({
+            "pragmas": [],
+            "declarations": [{
+                "Workflow": {
+                    "name": { "name": "pick_second", "span": { "start": 0, "end": 0 } },
+                    "params": [
+                        { "name": { "name": "a", "span": { "start": 0, "end": 0 } }, "ty": "String" },
+                        { "name": { "name": "b", "span": { "start": 0, "end": 0 } }, "ty": "String" }
+                    ],
+                    "ret_type": "String",
+                    "body": { "Var": { "name": "b", "span": { "start": 0, "end": 0 } } }
+                }
+            }]
+        })
+    }
+    eval wf("first", "second")
+}
+"#, vec![]).await;
+    assert_eq!(result, JsonValue::String("second".into()));
+}
+
+#[tokio::test]
+async fn eval_workflow_multiple_args_arity_mismatch() {
+    // Passing wrong number of args at runtime should produce a clear error.
+    let err = run_err(
+r#"workflow main() -> String {
+    let wf: Schema = js {
+        ({
+            "pragmas": [],
+            "declarations": [{
+                "Workflow": {
+                    "name": { "name": "one_param", "span": { "start": 0, "end": 0 } },
+                    "params": [
+                        { "name": { "name": "x", "span": { "start": 0, "end": 0 } }, "ty": "String" }
+                    ],
+                    "ret_type": "String",
+                    "body": { "Var": { "name": "x", "span": { "start": 0, "end": 0 } } }
+                }
+            }]
+        })
+    }
+    eval wf("a", "b")
+}
+"#, vec![]).await;
+    assert!(err.contains("expected 1 args, got 2"), "should report arity mismatch: {err}");
+}
+
+#[tokio::test]
+async fn eval_inherits_context() {
+    // The evaled workflow body can see variables from the caller's scope.
+    // Here the workflow body references 'greeting' which is defined in the caller,
+    // NOT passed as a parameter.
+    let result = run_ok(
+r#"workflow main() -> String {
+    let greeting = "Hello"
+    let wf: (String -> String) = js {
+        ({
+            "pragmas": [],
+            "declarations": [{
+                "Workflow": {
+                    "name": { "name": "greet", "span": { "start": 0, "end": 0 } },
+                    "params": [{
+                        "name": { "name": "name", "span": { "start": 0, "end": 0 } },
+                        "ty": "String"
+                    }],
+                    "ret_type": "String",
+                    "body": { "Var": { "name": "greeting", "span": { "start": 0, "end": 0 } } }
+                }
+            }]
+        })
+    }
+    eval wf("World")
+}
+"#, vec![]).await;
+    // The workflow body returns the caller's 'greeting' variable, not the 'name' parameter.
+    assert_eq!(result, JsonValue::String("Hello".into()));
+}
+
+#[tokio::test]
+async fn eval_type_error_non_function() {
+    // eval on a non-function value should fail at type-checking time.
+    // 'x' is Size (integer), not a function type (A -> B).
+    let err = run_err(
+r#"workflow main() -> String {
+    let x = 42
+    eval x()
+}
+"#, vec![]).await;
+    assert!(
+        err.contains("function type (A -> B)"),
+        "should report type error for non-function eval: {err}"
+    );
+}
+
+#[tokio::test]
+async fn eval_nested() {
+    // Eval a workflow that itself calls eval on another workflow.
+    // Both workflows are defined in the caller scope; the outer workflow
+    // can see 'inner_wf' because eval runs in the current environment.
+    let result = run_ok(
+r#"workflow main() -> String {
+    let inner_wf: Schema = js {
+        ({
+            "pragmas": [],
+            "declarations": [{
+                "Workflow": {
+                    "name": { "name": "inner", "span": { "start": 0, "end": 0 } },
+                    "params": [],
+                    "ret_type": "String",
+                    "body": { "StringLit": { "value": "inner_result", "span": { "start": 0, "end": 0 }, "parts": [] } }
+                }
+            }]
+        })
+    }
+    let outer_wf: Schema = js {
+        ({
+            "pragmas": [],
+            "declarations": [{
+                "Workflow": {
+                    "name": { "name": "outer", "span": { "start": 0, "end": 0 } },
+                    "params": [],
+                    "ret_type": "String",
+                    "body": {
+                        "Eval": {
+                            "func": { "Var": { "name": "inner_wf", "span": { "start": 0, "end": 0 } } },
+                            "args": []
+                        }
+                    }
+                }
+            }]
+        })
+    }
+    eval outer_wf()
+}
+"#, vec![]).await;
+    assert_eq!(result, JsonValue::String("inner_result".into()));
+}
