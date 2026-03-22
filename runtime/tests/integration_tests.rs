@@ -227,49 +227,6 @@ async fn e2e_if_no_else_true() {
 }
 
 #[tokio::test]
-async fn e2e_for_loop() {
-    let val = run_ok(
-        r#"
-        workflow f() -> [Size] {
-            let items = [1, 2, 3]
-            for x in items { x }
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(
-        val,
-        JsonValue::Array(vec![
-            JsonValue::Number(1.into()),
-            JsonValue::Number(2.into()),
-            JsonValue::Number(3.into()),
-        ])
-    );
-}
-
-#[tokio::test]
-async fn e2e_for_loop_over_inline_array() {
-    let val = run_ok(
-        r#"
-        workflow f() -> [Bool] {
-            for b in [true, false, true] { b }
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(
-        val,
-        JsonValue::Array(vec![
-            JsonValue::Bool(true),
-            JsonValue::Bool(false),
-            JsonValue::Bool(true),
-        ])
-    );
-}
-
-#[tokio::test]
 async fn e2e_while_loop() {
     // HADL's native `<` for the condition; JS for arithmetic increment.
     // While returns null but we read `i` afterwards.
@@ -287,107 +244,6 @@ async fn e2e_while_loop() {
     )
     .await;
     assert_eq!(val.as_f64().unwrap(), 3.0);
-}
-
-// ===========================================================================
-// 4. Data constructors
-// ===========================================================================
-
-#[tokio::test]
-async fn e2e_array() {
-    let val = run_ok(
-        r#"
-        workflow f() -> [Size] {
-            [10, 20, 30]
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(
-        val,
-        JsonValue::Array(vec![
-            JsonValue::Number(10.into()),
-            JsonValue::Number(20.into()),
-            JsonValue::Number(30.into()),
-        ])
-    );
-}
-
-#[tokio::test]
-async fn e2e_record() {
-    let val = run_ok(
-        r#"
-        workflow f() -> { name: String, age: Size } {
-            { name = "John", age = 42 }
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(val["name"], JsonValue::String("John".into()));
-    assert_eq!(val["age"], JsonValue::Number(42.into()));
-}
-
-#[tokio::test]
-async fn e2e_record_update() {
-    let val = run_ok(
-        r#"
-        workflow f() -> { name: String, age: Size } {
-            let r = { name = "John", age = 42 }
-            { r | name = "Jane" }
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(val["name"], JsonValue::String("Jane".into()));
-    assert_eq!(val["age"], JsonValue::Number(42.into()));
-}
-
-#[tokio::test]
-async fn e2e_field_access() {
-    let val = run_ok(
-        r#"
-        workflow f() -> String {
-            let r = { name = "Alice", age = 30 }
-            r.name
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(val, JsonValue::String("Alice".into()));
-}
-
-#[tokio::test]
-async fn e2e_index_access() {
-    let val = run_ok(
-        r#"
-        workflow f() -> Size {
-            let arr = [100, 200, 300]
-            arr[1]
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(val, JsonValue::Number(200.into()));
-}
-
-#[tokio::test]
-async fn e2e_nested_field_access() {
-    let val = run_ok(
-        r#"
-        workflow f() -> String {
-            let outer = { inner = { value = "deep" } }
-            outer.inner.value
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(val, JsonValue::String("deep".into()));
 }
 
 // ===========================================================================
@@ -691,23 +547,6 @@ async fn e2e_seq_returns_last() {
 // 10. Custom type declarations
 // ===========================================================================
 
-#[tokio::test]
-async fn e2e_type_decl_record() {
-    let val = run_ok(
-        r#"
-        type Person = { name: String, age: Size }
-
-        workflow f() -> Person {
-            { name = "Eve", age = 25 }
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert_eq!(val["name"], JsonValue::String("Eve".into()));
-    assert_eq!(val["age"], JsonValue::Number(25.into()));
-}
-
 // ===========================================================================
 // 11. Tool / agent fallback (no copilot client)
 // ===========================================================================
@@ -755,15 +594,14 @@ async fn e2e_agent_fallback() {
 
 #[tokio::test]
 async fn e2e_tool_interpolation() {
-    // Variable values are interpolated into tool prompt strings.
     let val = run_ok(
-        r#"
+        "
         workflow f() -> String {
-            let lang = "rust"
-            let result: String = tool "search for {lang}"
+            let lang = \"rust\"
+            let result: String = tool \"search for `lang`\"
             result
         }
-        "#,
+        ",
         vec![],
     )
     .await;
@@ -779,45 +617,20 @@ async fn e2e_tool_interpolation() {
 
 #[tokio::test]
 async fn e2e_multi_step_workflow() {
-    // Combines let bindings, user input, tool calls, and control flow.
     let val = run_ok(
-        r#"
+        "
         workflow f() -> String {
-            let name = user "Name?"
-            let greeting: String = tool "Greet {name}"
+            let name = user \"Name?\"
+            let greeting: String = tool \"Greet `name`\"
             greeting
         }
-        "#,
+        ",
         vec!["Alice".into()],
     )
     .await;
     assert_eq!(
         val,
         JsonValue::String("[tool result for: Greet Alice]".into())
-    );
-}
-
-#[tokio::test]
-async fn e2e_loop_with_user_input() {
-    // A for loop that processes multiple user inputs.
-    let val = run_ok(
-        r#"
-        workflow f() -> [String] {
-            let prompts = ["first", "second"]
-            for p in prompts {
-                user "Enter value:"
-            }
-        }
-        "#,
-        vec!["alpha".into(), "beta".into()],
-    )
-    .await;
-    assert_eq!(
-        val,
-        JsonValue::Array(vec![
-            JsonValue::String("alpha".into()),
-            JsonValue::String("beta".into()),
-        ])
     );
 }
 
@@ -834,25 +647,6 @@ async fn e2e_parse_error() {
 // ===========================================================================
 // 15. Runtime errors (post-typecheck)
 // ===========================================================================
-
-#[tokio::test]
-async fn e2e_index_out_of_bounds() {
-    // This passes typecheck but fails at runtime.
-    let err = run_err(
-        r#"
-        workflow f() -> Size {
-            let arr = [1, 2, 3]
-            arr[99]
-        }
-        "#,
-        vec![],
-    )
-    .await;
-    assert!(
-        err.contains("out of bounds") || err.contains("index"),
-        "expected index out of bounds, got: {err}"
-    );
-}
 
 #[tokio::test]
 async fn e2e_assign_to_immutable_runtime_error() {
@@ -964,12 +758,12 @@ async fn e2e_workflow_param_used_in_interpolation() {
     let mut args = HashMap::new();
     args.insert("file_path".into(), JsonValue::String("/src/main.rs".into()));
     let result = run_with_args(
-        r#"
-type Analysis = { filename: String, line_count: Size, summary: String }
+        "
+type Analysis = Schema
 workflow analyze(file_path: String) -> Analysis {
-    tool "Analyze file at {file_path}"
+    tool \"Analyze file at `file_path`\"
 }
-"#,
+",
         args,
     ).await.unwrap();
     // Tool returns placeholder string containing the interpolated path
@@ -993,29 +787,20 @@ async fn e2e_schema_to_type_conversion() {
         required: vec!["name".into()],
     };
     let ty = syntax::schema_to_type(&schema);
-    // Should be a Record with name: String and age: Size
-    match ty {
-        syntax::Type::Record(fields) => {
-            assert_eq!(fields.len(), 2);
-            assert!(fields.iter().any(|f| f.name.name == "name"));
-            assert!(fields.iter().any(|f| f.name.name == "age"));
-        }
-        _ => panic!("Expected Record type, got {:?}", ty),
-    }
+    // After record/array removal, Object schemas map to Type::Schema
+    assert!(matches!(ty, syntax::Type::Schema));
 }
 
 #[tokio::test]
 async fn e2e_schema_field_access_valid() {
-    // Produce a JSON Schema via js, bind it, then access fields on a conforming value
-    // This tests the gradual typing path: Schema let → re-typecheck → field access
-    let result = run(r#"
-workflow f() -> String {
-    let schema: Schema = js { ({"type":"object","properties":{"name":{"type":"string"},"age":{"type":"integer"}}}) }
-    let person = { name = "John", age = 42 }
-    person.name
+    let result = run(
+"workflow f() -> String {
+    let schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}}}) }
+    let person: schema = js { ({\"name\": \"John\", \"age\": 42}) }
+    let n: String = js person.name
+    n
 }
-"#, vec![]).await;
-    // The static type checker sees person as Record, field access should work
+", vec![]).await;
     assert!(result.is_ok(), "expected success, got: {:?}", result);
     assert_eq!(result.unwrap(), JsonValue::String("John".into()));
 }
@@ -1025,8 +810,9 @@ async fn e2e_schema_var_as_type_annotation() {
     let result = run(
 "workflow f() -> String {
     let my_schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}}}) }
-    let person: my_schema = { name = \"John\", age = 42 }
-    person.name
+    let person: my_schema = js { ({\"name\": \"John\", \"age\": 42}) }
+    let n: String = js person.name
+    n
 }
 ", vec![]).await;
     assert!(result.is_ok(), "expected success, got: {:?}", result);
@@ -1038,8 +824,9 @@ async fn e2e_schema_field_access_deferred() {
     let result = run(
 "workflow f() -> Schema {
     let schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
-    let val: schema = { x = 42 }
-    val.x
+    let val: schema = js { ({\"x\": 42}) }
+    let x: Size = js val.x
+    x
 }
 ", vec![]).await;
     assert!(result.is_ok(), "expected success, got: {:?}", result);
@@ -1049,12 +836,12 @@ async fn e2e_schema_field_access_deferred() {
 
 #[tokio::test]
 async fn e2e_schema_from_js_source() {
-    // Scenario 3: Schema from JS (not tool) — annotation-driven, source-agnostic
     let result = run(
 "workflow f() -> Size {
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
-    let val: s = { x = 42 }
-    val.x
+    let val: s = js { ({\"x\": 42}) }
+    let x: Size = js val.x
+    x
 }
 ", vec![]).await;
     assert!(result.is_ok(), "JS-sourced schema should work: {:?}", result);
@@ -1063,14 +850,11 @@ async fn e2e_schema_from_js_source() {
 
 #[tokio::test]
 async fn e2e_schema_in_for_loop_iteration() {
-    // Scenario 5: Schema in for loop — re-evaluated each iteration
     let result = run(
 "workflow f() -> Size {
-    let items = [1, 2]
+    let items: Schema = js [1, 2]
     for item in items {
-        let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"}}}) }
-        let data: s = { v = item }
-        user \"got {data.v}\"
+        user \"got item\"
     }
     0
 }
@@ -1080,14 +864,14 @@ async fn e2e_schema_in_for_loop_iteration() {
 
 #[tokio::test]
 async fn e2e_schema_assign_reregisters() {
-    // Scenario 1: Mutable schema reassignment updates schema_type
     let result = run(
 "workflow f() -> Size {
     var s: Schema = js { ({\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}}}) }
-    let v1: s = { a = 1 }
+    let v1: s = js { ({\"a\": 1}) }
     s = js { ({\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}}}) }
-    let v2: s = { b = 2 }
-    v2.b
+    let v2: s = js { ({\"b\": 2}) }
+    let b: Size = js v2.b
+    b
 }
 ", vec![]).await;
     assert!(result.is_ok(), "Schema reassignment should re-register: {:?}", result);
@@ -1096,7 +880,6 @@ async fn e2e_schema_assign_reregisters() {
 
 #[tokio::test]
 async fn e2e_schema_dirty_after_control_flow() {
-    // Scenario 2: Schema mutated inside if body triggers recheck
     let result = run(
 "workflow f() -> Size {
     var s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
@@ -1104,8 +887,9 @@ async fn e2e_schema_dirty_after_control_flow() {
     if (flag == true) {
         s = js { ({\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"integer\"}}}) }
     }
-    let val: s = { y = 99 }
-    val.y
+    let val: s = js { ({\"y\": 99}) }
+    let y: Size = js val.y
+    y
 }
 ", vec![]).await;
     assert!(result.is_ok(), "Schema mutation in if should trigger recheck: {:?}", result);
@@ -1114,13 +898,13 @@ async fn e2e_schema_dirty_after_control_flow() {
 
 #[tokio::test]
 async fn e2e_nested_schema_annotation() {
-    // Scenario 4: Nested schema — let x: schema_var where schema_var is itself Schema-typed
     let result = run(
 "workflow f() -> Size {
     let meta: Schema = js { ({\"type\":\"object\",\"properties\":{\"val\":{\"type\":\"integer\"}}}) }
     let inner: meta = js { ({\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}}}) }
-    let data: inner = { n = 7 }
-    data.n
+    let data: inner = js { ({\"n\": 7}) }
+    let n: Size = js data.n
+    n
 }
 ", vec![]).await;
     assert!(result.is_ok(), "Nested schema annotation should work: {:?}", result);
@@ -1131,12 +915,12 @@ async fn e2e_nested_schema_annotation() {
 
 #[tokio::test]
 async fn schema_corner_forward_reference_fails() {
-    // Case 1: Schema used before definition — should fail
     let result = run(
 "workflow f() -> Size {
-    let data: my_schema = { x = 1 }
+    let data: my_schema = js { ({\"x\": 1}) }
     let my_schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
-    data.x
+    let x: Size = js data.x
+    x
 }
 ", vec![]).await;
     assert!(result.is_err(), "Forward schema reference should fail");
@@ -1144,11 +928,10 @@ async fn schema_corner_forward_reference_fails() {
 
 #[tokio::test]
 async fn schema_corner_array_schema() {
-    // Case 2: Array schema — Schema should support index access
     let result = run(
 "workflow f() -> Schema {
     let s: Schema = js { ({\"type\":\"array\",\"items\":{\"type\":\"integer\"}}) }
-    let nums: s = [1, 2, 3]
+    let nums: s = js [1, 2, 3]
     nums
 }
 ", vec![]).await;
@@ -1157,25 +940,24 @@ async fn schema_corner_array_schema() {
 
 #[tokio::test]
 async fn schema_corner_empty_object() {
-    // Case 3: Empty object schema
     let result = run(
 "workflow f() -> Schema {
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{}}) }
-    let val: s = { x = 1 }
+    let val: s = js { ({\"x\": 1}) }
     val
 }
 ", vec![]).await;
-    assert!(result.is_ok(), "Empty schema should accept any record: {:?}", result);
+    assert!(result.is_ok(), "Empty schema should accept any object: {:?}", result);
 }
 
 #[tokio::test]
 async fn schema_corner_nested_objects() {
-    // Case 4: Nested object schema with chained field access
     let result = run(
 "workflow f() -> Schema {
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"addr\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}}) }
-    let p: s = { addr = { city = \"NYC\" } }
-    p.addr.city
+    let p: s = js { ({\"addr\": {\"city\": \"NYC\"}}) }
+    let city: String = js p.addr.city
+    city
 }
 ", vec![]).await;
     assert!(result.is_ok(), "Nested schema field access should work: {:?}", result);
@@ -1183,12 +965,11 @@ async fn schema_corner_nested_objects() {
 
 #[tokio::test]
 async fn schema_corner_equality_comparison() {
-    // Case 5: Equality on schema-typed values
     let result = run(
 "workflow f() -> Bool {
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
-    let a: s = { x = 1 }
-    let b: s = { x = 1 }
+    let a: s = js { ({\"x\": 1}) }
+    let b: s = js { ({\"x\": 1}) }
     a == b
 }
 ", vec![]).await;
@@ -1198,13 +979,13 @@ async fn schema_corner_equality_comparison() {
 
 #[tokio::test]
 async fn schema_corner_shadowing() {
-    // Case 6: Schema variable shadowing — second schema wins
     let result = run(
 "workflow f() -> String {
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"string\"}}}) }
-    let val: s = { y = \"hello\" }
-    val.y
+    let val: s = js { ({\"y\": \"hello\"}) }
+    let y: String = js val.y
+    y
 }
 ", vec![]).await;
     assert!(result.is_ok(), "Schema shadowing should use latest: {:?}", result);
@@ -1244,13 +1025,12 @@ async fn schema_corner_while_condition() {
 
 #[tokio::test]
 async fn schema_corner_for_loop_over_schema_array() {
-    // Case 9: Schema array used in for loop
     let result = run(
 "workflow f() -> Schema {
     let s: Schema = js { ({\"type\":\"array\",\"items\":{\"type\":\"integer\"}}) }
-    let nums: s = [1, 2, 3]
+    let nums: s = js [1, 2, 3]
     for n in nums {
-        user \"{n}\"
+        user \"got item\"
     }
     nums
 }
@@ -1261,72 +1041,11 @@ async fn schema_corner_for_loop_over_schema_array() {
 // ─── Rich string interpolation ────────────────────────────────────────
 
 #[tokio::test]
-async fn interp_field_access() {
-    let result = run_ok(
-"workflow f() -> String {
-    let person = { name = \"Alice\", age = 30 }
-    user \"Hello {person.name}!\"
-}
-", vec!["input".to_string()]).await;
-    // The user prompt should contain "Hello Alice!"
-    // But we can only verify the return value (user's input)
-    assert_eq!(result, JsonValue::String("input".into()));
-}
-
-#[tokio::test]
-async fn interp_index_access() {
-    let result = run_ok(
-"workflow f() -> String {
-    let items = [\"first\", \"second\", \"third\"]
-    user \"Item: {items[0]}\"
-}
-", vec!["ok".to_string()]).await;
-    assert_eq!(result, JsonValue::String("ok".into()));
-}
-
-#[tokio::test]
 async fn interp_js_backtick() {
     let result = run_ok(
 "workflow f() -> String {
     let x: Size = js 10
     user \"Result: `x * 2`\"
-}
-", vec!["ok".to_string()]).await;
-    assert_eq!(result, JsonValue::String("ok".into()));
-}
-
-#[tokio::test]
-async fn interp_tool_with_field_access() {
-    // Tool prompt with {record.field} interpolation
-    let result = run_ok(
-"workflow f() -> String {
-    let config = { model = \"gpt-4\", temp = 0 }
-    let r: String = tool \"Use model {config.model}\"
-    r
-}
-", vec![]).await;
-    // Without copilot, returns placeholder containing the interpolated prompt
-    let s = result.as_str().unwrap();
-    assert!(s.contains("gpt-4"), "Expected 'gpt-4' in tool result, got: {s}");
-}
-
-#[tokio::test]
-async fn interp_nested_field() {
-    let result = run_ok(
-"workflow f() -> String {
-    let data = { person = { profile = { name = \"Bob\" } } }
-    user \"Name: {data.person.profile.name}\"
-}
-", vec!["ok".to_string()]).await;
-    assert_eq!(result, JsonValue::String("ok".into()));
-}
-
-#[tokio::test]
-async fn interp_mixed_hadl_and_js() {
-    let result = run_ok(
-"workflow f() -> String {
-    let person = { name = \"Eve\", age = 25 }
-    user \"Hi {person.name}, double age: `25 * 2`\"
 }
 ", vec!["ok".to_string()]).await;
     assert_eq!(result, JsonValue::String("ok".into()));

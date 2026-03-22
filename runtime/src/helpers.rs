@@ -21,19 +21,8 @@ pub fn json_to_type(val: &JsonValue) -> Type {
         JsonValue::Bool(_) => Type::Bool,
         JsonValue::Number(_) => Type::Size,
         JsonValue::String(_) => Type::String,
-        JsonValue::Array(items) => {
-            let inner = items.first().map(json_to_type).unwrap_or(Type::String);
-            Type::Array(Box::new(inner))
-        }
-        JsonValue::Object(map) => {
-            let fields = map.iter().map(|(k, v)| {
-                Field {
-                    name: Ident { name: k.clone(), span: Span::dummy() },
-                    ty: json_to_type(v),
-                }
-            }).collect();
-            Type::Record(fields)
-        }
+        JsonValue::Array(_) => Type::Schema,
+        JsonValue::Object(_) => Type::Schema,
     }
 }
 
@@ -49,12 +38,4 @@ pub(crate) async fn cmp_op<I: InputProvider>(
     let ln = lv.as_f64().ok_or_else(|| InterpreterError::TypeMismatch("expected number".into()))?;
     let rn = rv.as_f64().ok_or_else(|| InterpreterError::TypeMismatch("expected number".into()))?;
     Ok(JsonValue::Bool(op(ln, rn)))
-}
-
-/// Map an [`lvalue::LvalueError`] to the appropriate [`InterpreterError`].
-pub(crate) fn lvalue_err_to_interp(e: crate::lvalue::LvalueError) -> InterpreterError {
-    match e {
-        crate::lvalue::LvalueError::IndexOutOfBounds(i) => InterpreterError::IndexOutOfBounds(i),
-        other => InterpreterError::TypeMismatch(other.to_string()),
-    }
 }

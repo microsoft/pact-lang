@@ -6,7 +6,6 @@
 //! - `environment` — Unified variable state (values, schema types, provenance)
 //! - `js` — JavaScript evaluation via Boa
 //! - `interpolation` — String `{var}` substitution
-//! - `lvalue` — Nested field/index assignment
 //! - `provenance` — Tool call tracking
 //! - `copilot` — Copilot SDK client
 //! - `helpers` — Small pure utility functions
@@ -14,7 +13,6 @@
 pub mod copilot;
 pub mod environment;
 pub mod helpers;
-pub mod lvalue;
 pub mod provenance;
 pub mod interpolation;
 mod js;
@@ -40,7 +38,7 @@ pub use copilot::CopilotClient;
 pub use helpers::json_to_type;
 pub use types::RuntimeError as RtError;
 
-use helpers::{as_bool, cmp_op, lvalue_err_to_interp};
+use helpers::{as_bool, cmp_op};
 
 // ---------------------------------------------------------------------------
 // Input provider
@@ -237,65 +235,6 @@ impl<I: InputProvider> Interpreter<I> {
                 }
             }
 
-            // --- Field assignment (e.g. `r.name = "new"`) ---
-            Expr::FieldAssign { base, field, value } => {
-                let (root_name, segments) = lvalue::collect_lvalue_path(base)
-                    .map_err(|e| InterpreterError::TypeMismatch(e.to_string()))?;
-                let mut resolved = Vec::new();
-                for seg in segments {
-                    match seg {
-                        lvalue::LvalueSegment::Field(name) => resolved.push(lvalue::ResolvedPathOp::Field(name)),
-                        lvalue::LvalueSegment::Index(idx_expr) => {
-                            let idx_val = self.eval(idx_expr).await?;
-                            let i = idx_val.as_u64()
-                                .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))? as usize;
-                            resolved.push(lvalue::ResolvedPathOp::Index(i));
-                        }
-                    }
-                }
-                resolved.push(lvalue::ResolvedPathOp::Field(field.name.clone()));
-                let val = self.eval(value).await?;
-                let (root_val, mutable) = self.env.get_mut(&root_name)
-                    .ok_or_else(|| InterpreterError::UndefinedVariable(root_name.clone()))?;
-                if !mutable {
-                    return Err(InterpreterError::AssignToImmutable(root_name));
-                }
-                lvalue::set_nested(root_val, &resolved, val)
-                    .map_err(lvalue_err_to_interp)?;
-                Ok(JsonValue::Null)
-            }
-
-            // --- Index assignment (e.g. `arr[0] = 99`) ---
-            Expr::IndexAssign { base, index, value } => {
-                let (root_name, segments) = lvalue::collect_lvalue_path(base)
-                    .map_err(|e| InterpreterError::TypeMismatch(e.to_string()))?;
-                let mut resolved = Vec::new();
-                for seg in segments {
-                    match seg {
-                        lvalue::LvalueSegment::Field(name) => resolved.push(lvalue::ResolvedPathOp::Field(name)),
-                        lvalue::LvalueSegment::Index(idx_expr) => {
-                            let idx_val = self.eval(idx_expr).await?;
-                            let i = idx_val.as_u64()
-                                .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))? as usize;
-                            resolved.push(lvalue::ResolvedPathOp::Index(i));
-                        }
-                    }
-                }
-                let idx_val = self.eval(index).await?;
-                let i = idx_val.as_u64()
-                    .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))? as usize;
-                resolved.push(lvalue::ResolvedPathOp::Index(i));
-                let val = self.eval(value).await?;
-                let (root_val, mutable) = self.env.get_mut(&root_name)
-                    .ok_or_else(|| InterpreterError::UndefinedVariable(root_name.clone()))?;
-                if !mutable {
-                    return Err(InterpreterError::AssignToImmutable(root_name));
-                }
-                lvalue::set_nested(root_val, &resolved, val)
-                    .map_err(lvalue_err_to_interp)?;
-                Ok(JsonValue::Null)
-            }
-
             // --- Sequencing ---
             Expr::Seq(exprs) => {
                 let mut result = JsonValue::Null;
@@ -448,56 +387,6 @@ impl<I: InputProvider> Interpreter<I> {
                     results.push(r);
                 }
                 Ok(JsonValue::Array(results))
-            }
-
-            // --- Array ---
-            Expr::Array(elems) => {
-                let mut arr = Vec::new();
-                for e in elems {
-                    arr.push(self.eval(e).await?);
-                }
-                Ok(JsonValue::Array(arr))
-            }
-
-            // --- Record ---
-            Expr::Record(fields) => {
-                let mut map = serde_json::Map::new();
-                for fi in fields {
-                    let val = self.eval(&fi.value).await?;
-                    map.insert(fi.name.name.clone(), val);
-                }
-                Ok(JsonValue::Object(map))
-            }
-
-            // --- Record update ---
-            Expr::RecordUpdate { base, updates } => {
-                let mut obj = self.eval(base).await?;
-                let map = obj.as_object_mut()
-                    .ok_or_else(|| InterpreterError::TypeMismatch("expected record".into()))?;
-                for upd in updates {
-                    let val = self.eval(&upd.value).await?;
-                    map.insert(upd.name.name.clone(), val);
-                }
-                Ok(obj)
-            }
-
-            // --- Field access ---
-            Expr::FieldAccess { base, field } => {
-                let obj = self.eval(base).await?;
-                obj.get(&field.name)
-                    .cloned()
-                    .ok_or_else(|| InterpreterError::FieldNotFound(field.name.clone()))
-            }
-
-            // --- Index ---
-            Expr::Index { base, index } => {
-                let arr = self.eval(base).await?;
-                let idx = self.eval(index).await?;
-                let i = idx.as_u64()
-                    .ok_or_else(|| InterpreterError::TypeMismatch("index must be integer".into()))?;
-                arr.get(i as usize)
-                    .cloned()
-                    .ok_or_else(|| InterpreterError::IndexOutOfBounds(i as usize))
             }
 
             // --- Comparisons ---
@@ -676,13 +565,6 @@ impl<I: InputProvider> Interpreter<I> {
                 for part in &lit.parts {
                     match part {
                         StringPart::Literal(s) => result.push_str(s),
-                        StringPart::HadlExpr(expr) => {
-                            let val = self.eval(expr).await?;
-                            match &val {
-                                JsonValue::String(s) => result.push_str(s),
-                                other => result.push_str(&other.to_string()),
-                            }
-                        }
                         StringPart::JsExpr(code) => {
                             let env_map = self.env.to_var_map();
                             let val = self.js.eval(code, &env_map)
