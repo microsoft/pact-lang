@@ -896,3 +896,75 @@ fn field_assign_with_type_decl() {
         }
     "#);
 }
+
+// ============================================================================
+// String Interpolation Tests
+// ============================================================================
+
+#[test]
+fn string_interp_valid_field_access() {
+    ok(r#"
+        workflow f() -> String {
+            let person = { name = "John" }
+            "Hello {person.name}"
+        }
+    "#);
+}
+
+#[test]
+fn string_interp_undefined_field() {
+    err(r#"
+        workflow f() -> String {
+            let person = { name = "John" }
+            "Hello {person.nonexistent}"
+        }
+    "#, "field `nonexistent` not found");
+}
+
+#[test]
+fn string_interp_undefined_var() {
+    err(r#"
+        workflow f() -> String {
+            "Hello {undefined_var}"
+        }
+    "#, "undefined variable");
+}
+
+#[test]
+fn string_interp_nested_field_access() {
+    ok(r#"
+        type Person = { info: { name: String } }
+        workflow f() -> String {
+            let p: Person = { info = { name = "John" } }
+            "Hello {p.info.name}"
+        }
+    "#);
+}
+
+#[test]
+fn string_interp_simple_value() {
+    ok(r#"
+        workflow f() -> String {
+            "Value: {42}"
+        }
+    "#);
+}
+
+#[test]
+fn string_interp_undefined_var_fails() {
+    err(r#"
+        workflow f() -> String {
+            "Hello {undefined_var}"
+        }
+    "#, "undefined variable");
+}
+
+#[test]
+fn string_interp_invalid_field_fails() {
+    err(r#"
+        workflow f() -> String {
+            let person = { name = "John" }
+            "Hello {person.nonexistent}"
+        }
+    "#, "field");
+}

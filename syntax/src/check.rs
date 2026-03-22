@@ -231,7 +231,15 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
 pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
     match expr {
         // --- Literals ---
-        Expr::StringLit(_) => Ok(Type::String),
+        Expr::StringLit(lit) => {
+            // Type-check interpolated expressions inside the string
+            for part in &lit.parts {
+                if let StringPart::HadlExpr(expr) = part {
+                    infer(env, expr)?;
+                }
+            }
+            Ok(Type::String)
+        }
         Expr::SizeLit { .. } => Ok(Type::Size),
         Expr::BoolLit { .. } => Ok(Type::Bool),
 
@@ -375,12 +383,18 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
         // --- Prompts ---
         // User and agent always return String.
         // Tool is an oracle — it requires a type annotation.
-        Expr::User(_) | Expr::Agent { .. } => Ok(Type::String),
-        Expr::Tool { prompt, .. } => Err(TypeError::ToolRequiresAnnotation {
-            span: match prompt {
-                Prompt::Lit(lit) => lit.span,
-            },
-        }),
+        Expr::User(prompt) | Expr::Agent { prompt, .. } => {
+            check_prompt_parts(env, prompt)?;
+            Ok(Type::String)
+        }
+        Expr::Tool { prompt, .. } => {
+            check_prompt_parts(env, prompt)?;
+            Err(TypeError::ToolRequiresAnnotation {
+                span: match prompt {
+                    Prompt::Lit(lit) => lit.span,
+                },
+            })
+        }
 
         // --- Js interop: oracle — requires type annotation, just like tool ---
         Expr::Js(js) => Err(TypeError::ToolRequiresAnnotation {
@@ -728,6 +742,20 @@ pub fn infer_expr(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Type-check interpolated expressions inside a prompt's string parts.
+fn check_prompt_parts(env: &mut TypeEnv, prompt: &Prompt) -> Result<(), TypeError> {
+    match prompt {
+        Prompt::Lit(lit) => {
+            for part in &lit.parts {
+                if let StringPart::HadlExpr(expr) = part {
+                    infer(env, expr)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
 
 /// Build the type for a workflow: curried arrow if params, else just the return type.
 fn workflow_type(params: &[Param], ret: &Type) -> Type {
