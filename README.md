@@ -8,10 +8,13 @@ HADL provides:
 - **A standalone Agent DSL** with `.hadl` source files parsed by a pest PEG grammar
 - **Typed workflows** as first-class functions with parameters and return types
 - **Three prompt types**: `user` (human), `tool` (LLM tool call), `agent` (LLM agent)
-- **JavaScript interop** — `js <expr>` evaluates JavaScript via `boa_engine` with access to HADL variables
+- **JavaScript interop** — `js <expr>` and `js { ... }` evaluate JavaScript via `boa_engine` with access to HADL variables
 - **Bidirectional type checking** at load time before interpretation
+- **Gradual schema typing** — schemas generated at runtime solidify into concrete types for re-typechecking
+- **First-class workflows** — `eval wf(args)` evaluates workflow values with arrow types
+- **Rich string interpolation** — `{expr}` for HADL expressions, `` `expr` `` for JavaScript expressions
 - **Cedar-based authorization** — runtime policy enforcement for tool/agent calls
-- **`@policy` pragma** — embed Cedar policy path directly in `.hadl` source files
+- **`@policy` and `@retries` pragmas** — embed Cedar policy path and retry count in `.hadl` source files
 - **Strongly-typed values** with validation and subtyping at the runtime level
 - **TUI Dashboard**: Real-time event-driven visualization with ratatui
 
@@ -219,7 +222,14 @@ let greeting: String = js "Hello, " + name + "!"
 let result: Size = js x * 10
 ```
 
-`js` captures everything until the next newline or `;`. The result is converted back to a HADL value.
+`js` captures everything until the next newline or `;`. For multi-line JavaScript, use block syntax:
+
+```
+let result: Size = js {
+    let sum = x + y;
+    sum * 2
+}
+```
 
 ### Pragmas
 
@@ -240,13 +250,69 @@ workflow demo() -> String {
 
 The policy path is resolved relative to the `.hadl` file's directory. The CLI `--policy` flag overrides the pragma if both are specified.
 
-### String Interpolation
+#### `@retries`
 
-Reference any in-scope variable inside a prompt using `{name}`:
+Set the maximum self-healing retry count for gradual schema typing errors (default: 3):
 
 ```
+@retries 5
+```
+
+### String Interpolation
+
+Reference in-scope variables and expressions inside prompts and string literals:
+
+#### `{expr}` — HADL expressions
+
+Curly-brace interpolation evaluates HADL expressions (variables, field access, indexing):
+
+```hadl
 let name = user "What is your name?" ;
 tool "Generate a greeting for {name}"
+
+let person: { name: String, age: Size } = tool "Create a person"
+user "Hello {person.name}, age {person.age}"
+```
+
+#### `` `expr` `` — JavaScript expressions
+
+Backtick interpolation evaluates JavaScript expressions via boa_engine:
+
+```hadl
+user "Sum: `x + y`"
+user "Uppercase: `name.toUpperCase()`"
+```
+
+### Gradual Schema Typing
+
+Schemas generated at runtime solidify into concrete types. Remaining code is re-typechecked with concrete type information, enabling type-safe access to dynamically generated structures:
+
+```hadl
+let schema: Schema = tool "Generate a user schema"
+let person: schema = tool "Generate a user named Alice"
+person.name  // field access validated against generated schema
+```
+
+The `@retries N` pragma controls the self-healing retry count when a tool call produces a value that doesn't match the generated schema (default: 3).
+
+### First-Class Workflows
+
+Workflows are values with arrow types `(A -> B)`. The `eval` expression evaluates a workflow value (JSON-serialized AST), and generated workflows inherit the caller's variable context:
+
+```hadl
+let wf: (String -> String) = tool "Create a greeting workflow"
+let result = eval wf("John")
+```
+
+### JavaScript Blocks
+
+In addition to single-line `js <expr>`, multi-line JavaScript can be written using block syntax:
+
+```hadl
+let result: Size = js {
+    let sum = x + y;
+    sum * 2
+}
 ```
 
 ---
@@ -300,7 +366,7 @@ workflow analyze(file_path: String) -> Analysis {
 ```ebnf
 program           = pragma* declaration* ;
 pragma            = "@" pragma_kind ;
-pragma_kind       = "policy" STRING ;
+pragma_kind       = "policy" STRING | "retries" SIZE_LIT ;
 
 declaration       = workflow_decl | type_decl ;
 
@@ -331,6 +397,7 @@ expr_atom         = let_expr
                   | for_expr
                   | while_expr
                   | if_expr
+                  | eval_expr
                   | js_expr
                   | "user" STRING
                   | "tool" STRING as_clause?
@@ -348,7 +415,8 @@ var_expr          = "var" IDENTIFIER (":" type)? "=" expr ;
 for_expr          = "for" IDENTIFIER "in" expr "{" expr_seq "}" ;
 while_expr        = "while" "(" expr ")" "{" expr_seq "}" ;
 if_expr           = "if" "(" expr ")" "{" expr_seq "}" ("else" "{" expr_seq "}")? ;
-js_expr           = "js" JS_CODE ;
+js_expr           = "js" (JS_BLOCK | JS_CODE) ;
+eval_expr         = "eval" expr_primary "(" (expr ("," expr)*)? ")" ;
 as_clause         = "as" STRING ;
 record_expr       = "{" field_init ("," field_init)* "}" ;
 record_update     = "{" expr "|" field_init ("," field_init)* "}" ;
@@ -360,6 +428,7 @@ SIZE_LIT          = [0-9]+ ;
 BOOL_LIT          = "true" | "false" ;
 IDENTIFIER        = [a-zA-Z_][a-zA-Z0-9_]* ;
 JS_CODE           = <characters until newline or ";">  ;
+JS_BLOCK          = "{" <characters with balanced braces> "}" ;
 ```
 
 ---
@@ -369,8 +438,7 @@ JS_CODE           = <characters until newline or ";">  ;
 | Crate | Description |
 |-------|-------------|
 | [`types`](types/) | Core types: `SchemaType`, `Value`, `RuntimeEvent`, errors |
-| [`syntax`](syntax/) | AST types and pest PEG grammar for `.hadl` files |
-| [`typecheck`](typecheck/) | Bidirectional type checker |
+| [`syntax`](syntax/) | AST types, pest PEG grammar, bidirectional type checker (`syntax::check`) |
 | [`policy`](policy/) | Cedar-based runtime authorization for workflows |
 | [`runtime`](runtime/) | Tree-walking AST interpreter with Copilot SDK and boa_engine JS |
 | [`dashboard`](dashboard/) | Event-driven TUI visualization with ratatui |

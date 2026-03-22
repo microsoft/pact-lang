@@ -12,7 +12,6 @@ cargo test
 # Run tests for a specific crate
 cargo test -p types
 cargo test -p syntax
-cargo test -p typecheck
 cargo test -p runtime
 cargo test -p policy
 cargo test -p dashboard
@@ -44,12 +43,11 @@ HADL is a runtime for executing agentic programs, built on the Copilot SDK. Prog
 ### Workspace Crates (dependency order)
 
 1. **`types`** — `SchemaType`, `Value`, `RuntimeEvent`, `RuntimeError`, `ValidationError`, `HasSchema` trait
-2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), pest PEG grammar (`hadl.pest`), `pest_parse::parse_program`
-3. **`typecheck`** — Bidirectional type checker: `infer`/`check`/`subtype`/`check_program`
-4. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets evaluated via Cedar policies
-5. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper; `boa_engine` for JS expressions
-6. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
-7. **`cli`** — `hadl` binary: reads `.hadl` files, resolves `@policy` pragmas, combines runtime + dashboard + policy
+2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), pest PEG grammar (`hadl.pest`), `pest_parse::parse_program`, bidirectional type checker (`syntax::check`)
+3. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets evaluated via Cedar policies
+4. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper; `boa_engine` for JS expressions; gradual schema typing with provenance-aware retry
+5. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
+6. **`cli`** — `hadl` binary: reads `.hadl` files, resolves `@policy`/`@retries` pragmas, combines runtime + dashboard + policy
 
 ### Parser Pipeline
 
@@ -57,7 +55,7 @@ HADL is a runtime for executing agentic programs, built on the Copilot SDK. Prog
 .hadl source file
     ↓ [syntax::parse_program in syntax/src/pest_parse.rs]
 syntax::Program (AST) + Pragmas
-    ↓ [typecheck::check_program in typecheck/src/lib.rs]
+    ↓ [syntax::check::check_program in syntax/src/check.rs]
 Type-validated AST (errors on failure)
     ↓ [runtime::Interpreter in runtime/src/lib.rs]
 Tree-walking evaluation with Copilot SDK calls
@@ -70,7 +68,7 @@ The CLI reads `.hadl` files, parses them with the pest PEG grammar into a `synta
 - **`syntax/hadl.pest`** — PEG grammar: pragmas, types, expressions, JS interop, `as` clauses
 - **`syntax/src/ast.rs`** — AST node types: `Program`, `Pragma`, `Declaration`, `WorkflowDecl`, `TypeDecl`, `Type`, `Expr` (including `Js`, `Call` with principals), `Prompt`, `FieldInit`
 - **`syntax/src/pest_parse.rs`** — `parse_program()`: pest grammar → AST builder functions
-- **`typecheck/src/lib.rs`** — `TypeEnv`, `TypeError`, `infer`/`check`/`subtype`/`check_program`
+- **`syntax/src/check.rs`** — `TypeEnv`, `TypeError`, `infer`/`check`/`subtype`/`check_program`; also exposes `check_expr`/`infer_expr` for gradual re-typechecking
 - **`runtime/src/lib.rs`** — `Interpreter`, `InterpreterContext`, `InputProvider` trait, `eval_js()` for boa_engine JS evaluation
 - **`runtime/src/copilot.rs`** — `CopilotClient` wrapping the Copilot SDK for tool/agent calls
 - **`cli/src/main.rs`** — CLI entry: parse `.hadl` file, resolve `@policy` pragma, build context, run interpreter
@@ -113,15 +111,20 @@ The `Interpreter` evaluates expressions recursively:
 - Pest PEG grammar in `hadl.pest`; builder functions in `pest_parse.rs`
 - Parsing precedence: primary → postfix (`.field`, `[i]`) → comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) → sequencing (`;`)
 - Record disambiguation: type uses `:` (`{ name: String }`), expr uses `=` (`{ name = "John" }`), update uses `|` (`{ r | name = "Matt" }`)
-- String interpolation `{var}` in string literals is stored as-is; resolution happens in the interpreter
+- String interpolation `{expr}` in string literals: HADL expressions (variables, field access, indexing) are parsed and evaluated at runtime
+- Backtick interpolation `` `expr` `` in string literals: JavaScript expressions evaluated by boa_engine at runtime
 - `js <code>` captures everything until newline or `;`; code is evaluated by boa_engine at runtime
+- `js { ... }` multi-line JS block: code between braces is evaluated as a single JS program
+- `eval wf(args)` evaluates a workflow value (first-class workflow with arrow type)
 - `tool`/`agent` expressions support `as "principal"` clause for Cedar policy enforcement
+- String interpolation: `{expr}` evaluates HADL expressions (field access, indexing), `` `expr` `` evaluates JS expressions
 
-### Bidirectional Type Checking (typecheck/ crate)
+### Bidirectional Type Checking (syntax::check module)
 
 - **Two modes**: `infer(env, expr) → Type` (synthesis) and `check(env, expr, expected)` (checking with subsumption)
 - **Tool oracle**: `tool` prompts can return any type when checked (`let x: [Task] = tool "..."`). `user`/`agent` always return `String`
 - **Tool requires annotation**: `let x = tool "..."` is a type error — tool bindings must have a type annotation (e.g., `let x: String = tool "..."`)
+- **Gradual schema typing**: `let schema: Schema = tool "..."` produces a schema; `let x: schema = tool "..."` type-checks `x` against the generated schema at runtime
 - **Bidirectional conditions**: `if (tool "done?") { }` checks tool against `Bool`
 - **Record subtyping**: width (`{a,b} ≤ {a}`), depth (covariant fields), permutation (field order irrelevant — set-of-fields)
 - **Array/Async covariance**, arrow contravariance in arg / covariance in return
@@ -134,6 +137,7 @@ The `Interpreter` evaluates expressions recursively:
 
 `js <expr>` evaluates JavaScript inline via `boa_engine`:
 - JS code captures everything until the next newline or `;`
+- `js { ... }` block syntax evaluates multi-line JS as a single program
 - All HADL variables in scope are injected into the JS global context
 - Results are automatically converted back to HADL values (numbers, strings, booleans, arrays, objects)
 - JS errors are wrapped in `InterpreterError::JsError`
@@ -141,6 +145,10 @@ The `Interpreter` evaluates expressions recursively:
 ```hadl
 let x: Size = js 2 + 3
 let greeting: String = js "Hello, " + name + "!"
+let result: Size = js {
+    let sum = x + y;
+    sum * 2
+}
 ```
 
 ### Pragmas
@@ -151,9 +159,11 @@ File-level directives that appear before declarations:
   - Path is resolved relative to the `.hadl` file's directory
   - CLI `--policy` flag overrides the pragma if both are specified
   - Policy is used by `check_policy()` before every tool/agent call
+- `@retries N` — sets the maximum number of self-healing retries for gradual schema typing errors (default: 3)
 
 ```hadl
 @policy "permissions-policy.json"
+@retries 5
 
 workflow demo() -> String {
     let result: String = tool "Query data" as "db_admin"
