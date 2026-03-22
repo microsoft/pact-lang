@@ -1,0 +1,35 @@
+{
+  "version": "1.0",
+  "policies": [
+    {
+      "id": "permit-all-default",
+      "description": "Baseline permit (Cedar is default-deny)",
+      "effect": "permit",
+      "principal": { "type": "any" },
+      "action": { "type": "any" },
+      "resource": { "type": "any" }
+    },
+    {
+      "id": "forbid-analyst-sensitive-data",
+      "description": "Analysts cannot query salary or financial data",
+      "effect": "forbid",
+      "principal": { "type": "node_type", "node_type": "analyst" },
+      "action": { "type": "execute_tool" },
+      "resource": { "type": "any" },
+      "conditions": [
+        {
+          "type": "or",
+          "conditions": [
+            { "type": "file_matches", "pattern": "salary" },
+            { "type": "file_matches", "pattern": "financial" }
+          ]
+        }
+      ]
+    }
+  ],
+  "enforcement": {
+    "mode": "strict",
+    "fail_fast": true,
+    "default_effect": "forbid"
+  }
+}

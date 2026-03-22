@@ -1,0 +1,25 @@
+// Library Catalog — Nested Schema + For Loop
+//
+// Generates a schema for books, then populates a catalog.
+// Field access on schema-typed array elements is validated.
+//
+// Run: hadl examples/library.hadl --copilot
+
+@retries 2
+
+workflow catalog() -> String {
+    let genre = user "What genre should the catalog cover?"
+
+    // Generate a schema for books
+    let book_schema: Schema = tool "Generate a JSON Schema for a library book with fields: title (string), author (string), year (integer), genre (string)"
+
+    // Generate an array of books conforming to the schema
+    let books: [book_schema] = tool "Generate 3 sample {genre} books"
+
+    // Iterate and display — field access validated against generated schema
+    for book in books {
+        user "  {book.title} by {book.author} ({book.year}) — {book.genre}"
+    }
+
+    "Catalog complete"
+}

@@ -38,6 +38,12 @@ hadl examples/policy_demo.hadl --arg file_path="/src/main.rs"
 | `js_demo.hadl` | JavaScript interop — `js` expressions with access to HADL variables |
 | `live_demo.hadl` | Interactive live demo with mutable state and `js` arithmetic |
 | `permissions.hadl` | Cedar policy enforcement with `@policy` pragma and `as` clauses |
+| `booking.hadl` | Hotel booking — **gradual schema typing** + `@retries` self-healing |
+| `car_advisor.hadl` | Car recommendation — **workflow generation** + `eval` |
+| `library.hadl` | Library catalog — **nested schema** + for loop over schema-typed array |
+| `vacation.hadl` | Budget planner — **JS interop** for arithmetic + backtick interpolation |
+| `data_access.hadl` | Sensitive data — **policy enforcement** with analyst/auditor principals |
+| `schema_demo.hadl` | Schema typing demo — schema mutation + re-typechecking |
 
 ## DSL Syntax
 

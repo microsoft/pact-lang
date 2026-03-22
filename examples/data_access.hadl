@@ -1,0 +1,30 @@
+// Sensitive Data Access Control — Policy + Agent Principals
+//
+// Two agents with different access levels:
+//   - "analyst" can query public data
+//   - "auditor" can query financial records
+//   - "analyst" is blocked from salary/financial queries by Cedar policy
+//
+// Run without policy (all succeed):
+//   hadl examples/data_access.hadl
+//
+// Run with policy (analyst blocked from salary):
+//   hadl examples/data_access.hadl --policy examples/data_access_policy.json
+
+@policy "data_access_policy.json"
+
+workflow data_report() -> String {
+    // Analyst queries public data — permitted
+    let public_stats: String = tool "Query public website usage statistics" as "analyst"
+    user "Public stats: {public_stats}"
+
+    // Auditor queries financials — permitted (auditor has access)
+    let financials: String = tool "Query quarterly revenue and financial summary" as "auditor"
+    user "Financial summary: {financials}"
+
+    // Analyst tries to access salary data — BLOCKED by policy
+    let salaries: String = tool "Query employee salary database" as "analyst"
+    user "Salaries: {salaries}"
+
+    "Report complete"
+}
