@@ -3,8 +3,6 @@
 //! Two modes:
 //! - **Synthesis** (`infer`): given `Γ` and `e`, produce type `T`
 //! - **Checking** (`check`): given `Γ`, `e`, and expected `T`, validate
-//!
-//! Records use set-of-fields semantics — field order is irrelevant.
 
 use std::collections::HashMap;
 
@@ -84,25 +82,6 @@ pub enum TypeError {
         span: Span,
     },
 
-    #[error("field `{field}` not found in record type `{record_ty}`")]
-    FieldNotFound {
-        field: String,
-        record_ty: String,
-        span: Span,
-    },
-
-    #[error("expected record type, found `{found}`")]
-    NotARecord {
-        found: String,
-        span: Span,
-    },
-
-    #[error("expected array type, found `{found}`")]
-    NotAnArray {
-        found: String,
-        span: Span,
-    },
-
     #[error("condition must be Bool, found `{found}`")]
     NonBoolCondition {
         found: String,
@@ -113,16 +92,6 @@ pub enum TypeError {
     BranchMismatch {
         then_ty: String,
         else_ty: String,
-        span: Span,
-    },
-
-    #[error("empty array — cannot infer element type")]
-    EmptyArrayNoContext {
-        span: Span,
-    },
-
-    #[error("array elements have incompatible types")]
-    HeterogeneousArray {
         span: Span,
     },
 
@@ -161,27 +130,15 @@ pub fn resolve(env: &TypeEnv, ty: &Type) -> Result<Type, TypeError> {
                 span: ident.span,
             })
         }
-        Type::Array(inner) => Ok(Type::Array(Box::new(resolve(env, inner)?))),
         Type::Arrow(a, r) => Ok(Type::Arrow(
             Box::new(resolve(env, a)?),
             Box::new(resolve(env, r)?),
         )),
-        Type::Record(fields) => {
-            let mut resolved = Vec::new();
-            for f in fields {
-                resolved.push(Field {
-                    name: f.name.clone(),
-                    ty: resolve(env, &f.ty)?,
-                });
-            }
-            Ok(Type::Record(resolved))
-        }
         _ => Ok(ty.clone()),
     }
 }
 
 /// Check if `sub` is a subtype of `sup` (sub ≤ sup).
-/// Records use set-of-fields semantics — field order is irrelevant.
 pub fn subtype(env: &TypeEnv, sub: &Type, sup: &Type) -> Result<bool, TypeError> {
     let sub = resolve(env, sub)?;
     let sup = resolve(env, sup)?;
@@ -201,22 +158,9 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
         // At runtime, concrete schema types will be checked.
         (_, Type::Schema) | (Type::Schema, _) => true,
 
-        // Array covariance
-        (Type::Array(s), Type::Array(t)) => subtype_resolved(s, t),
-
         // Arrow: contravariant in argument, covariant in return
         (Type::Arrow(a1, r1), Type::Arrow(a2, r2)) => {
             subtype_resolved(a2, a1) && subtype_resolved(r1, r2)
-        }
-
-        // Record: width + depth subtyping (set-of-fields)
-        (Type::Record(sub_fields), Type::Record(sup_fields)) => {
-            sup_fields.iter().all(|sup_f| {
-                sub_fields.iter().any(|sub_f| {
-                    sub_f.name.name == sup_f.name.name
-                        && subtype_resolved(&sub_f.ty, &sup_f.ty)
-                })
-            })
         }
 
         _ => false,
@@ -231,15 +175,7 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
 pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
     match expr {
         // --- Literals ---
-        Expr::StringLit(lit) => {
-            // Type-check interpolated expressions inside the string
-            for part in &lit.parts {
-                if let StringPart::HadlExpr(expr) = part {
-                    infer(env, expr)?;
-                }
-            }
-            Ok(Type::String)
-        }
+        Expr::StringLit(_) => Ok(Type::String),
         Expr::SizeLit { .. } => Ok(Type::Size),
         Expr::BoolLit { .. } => Ok(Type::Bool),
 
@@ -297,98 +233,14 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             Ok(Type::Unit)
         }
 
-        // --- Field assignment ---
-        Expr::FieldAssign { base, field, value } => {
-            // Verify the root variable is mutable
-            let root = root_var_name(base)
-                .ok_or_else(|| TypeError::TypeMismatch {
-                    expected: "assignable expression".to_string(),
-                    found: "non-assignable expression".to_string(),
-                    span: span_of(base),
-                    context: None,
-                })?;
-            let (_, mutable) = env.lookup(root)
-                .ok_or_else(|| TypeError::UndefinedVariable {
-                    name: root.to_string(),
-                    span: span_of(base),
-                })?
-                .clone();
-            if !mutable {
-                return Err(TypeError::AssignToImmutable {
-                    name: root.to_string(),
-                    span: span_of(base),
-                });
-            }
-            // Check the base is a record with the given field
-            let base_ty = infer(env, base)?;
-            let base_ty = resolve(env, &base_ty)?;
-            match base_ty {
-                Type::Record(fields) => {
-                    let field_ty = fields.iter()
-                        .find(|f| f.name.name == field.name)
-                        .map(|f| f.ty.clone())
-                        .ok_or_else(|| TypeError::FieldNotFound {
-                            field: field.name.clone(),
-                            record_ty: Type::Record(fields.clone()).to_string(),
-                            span: field.span,
-                        })?;
-                    check(env, value, &field_ty)?;
-                    Ok(Type::Unit)
-                }
-                other => Err(TypeError::NotARecord {
-                    found: other.to_string(),
-                    span: span_of(base),
-                }),
-            }
-        }
-
-        // --- Index assignment ---
-        Expr::IndexAssign { base, index, value } => {
-            // Verify the root variable is mutable
-            let root = root_var_name(base)
-                .ok_or_else(|| TypeError::TypeMismatch {
-                    expected: "assignable expression".to_string(),
-                    found: "non-assignable expression".to_string(),
-                    span: span_of(base),
-                    context: None,
-                })?;
-            let (_, mutable) = env.lookup(root)
-                .ok_or_else(|| TypeError::UndefinedVariable {
-                    name: root.to_string(),
-                    span: span_of(base),
-                })?
-                .clone();
-            if !mutable {
-                return Err(TypeError::AssignToImmutable {
-                    name: root.to_string(),
-                    span: span_of(base),
-                });
-            }
-            // Check the base is an array and index is Size
-            let base_ty = infer(env, base)?;
-            let base_ty = resolve(env, &base_ty)?;
-            check(env, index, &Type::Size)?;
-            match base_ty {
-                Type::Array(elem_ty) => {
-                    check(env, value, &elem_ty)?;
-                    Ok(Type::Unit)
-                }
-                other => Err(TypeError::NotAnArray {
-                    found: other.to_string(),
-                    span: span_of(base),
-                }),
-            }
-        }
-
         // --- Prompts ---
         // User and agent always return String.
         // Tool is an oracle — it requires a type annotation.
         Expr::User(prompt) | Expr::Agent { prompt, .. } => {
-            check_prompt_parts(env, prompt)?;
+            let _ = prompt; // prompts are plain strings now
             Ok(Type::String)
         }
         Expr::Tool { prompt, .. } => {
-            check_prompt_parts(env, prompt)?;
             Err(TypeError::ToolRequiresAnnotation {
                 span: match prompt {
                     Prompt::Lit(lit) => lit.span,
@@ -461,122 +313,16 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             let col_ty = infer(env, collection)?;
             let col_ty = resolve(env, &col_ty)?;
             match col_ty {
-                Type::Array(elem_ty) => {
-                    env.bind(&item.name, *elem_ty, false);
-                    let body_ty = infer(env, body)?;
-                    Ok(Type::Array(Box::new(body_ty)))
-                }
-                // Schema-typed collections defer element type to runtime
                 Type::Schema => {
                     env.bind(&item.name, Type::Schema, false);
-                    let body_ty = infer(env, body)?;
-                    Ok(Type::Array(Box::new(body_ty)))
+                    let _body_ty = infer(env, body)?;
+                    Ok(Type::Schema)
                 }
-                other => Err(TypeError::NotAnArray {
+                other => Err(TypeError::TypeMismatch {
+                    expected: "iterable collection (Schema)".to_string(),
                     found: other.to_string(),
                     span: span_of(collection),
-                }),
-            }
-        }
-
-        // --- Array literal ---
-        Expr::Array(elems) => {
-            if elems.is_empty() {
-                return Err(TypeError::EmptyArrayNoContext {
-                    span: Span::dummy(),
-                });
-            }
-            let first_ty = infer(env, &elems[0])?;
-            for elem in &elems[1..] {
-                check(env, elem, &first_ty)?;
-            }
-            Ok(Type::Array(Box::new(first_ty)))
-        }
-
-        // --- Record literal ---
-        Expr::Record(field_inits) => {
-            let mut fields = Vec::new();
-            for fi in field_inits {
-                let ty = infer(env, &fi.value)?;
-                fields.push(Field {
-                    name: fi.name.clone(),
-                    ty,
-                });
-            }
-            Ok(Type::Record(fields))
-        }
-
-        // --- Record update ---
-        Expr::RecordUpdate { base, updates } => {
-            let base_ty = infer(env, base)?;
-            let base_ty = resolve(env, &base_ty)?;
-            match base_ty {
-                Type::Record(mut fields) => {
-                    for upd in updates {
-                        // If the field exists in the base, check the update value
-                        // against the existing field type (enables tool oracle).
-                        let existing_ty = fields.iter()
-                            .find(|f| f.name.name == upd.name.name)
-                            .map(|f| f.ty.clone());
-                        let upd_ty = if let Some(ref expected) = existing_ty {
-                            check(env, &upd.value, expected)?;
-                            expected.clone()
-                        } else {
-                            infer(env, &upd.value)?
-                        };
-                        if let Some(f) = fields.iter_mut().find(|f| f.name.name == upd.name.name) {
-                            f.ty = upd_ty;
-                        } else {
-                            fields.push(Field {
-                                name: upd.name.clone(),
-                                ty: upd_ty,
-                            });
-                        }
-                    }
-                    Ok(Type::Record(fields))
-                }
-                other => Err(TypeError::NotARecord {
-                    found: other.to_string(),
-                    span: span_of(base),
-                }),
-            }
-        }
-
-        // --- Field access ---
-        Expr::FieldAccess { base, field } => {
-            let base_ty = infer(env, base)?;
-            let base_ty = resolve(env, &base_ty)?;
-            match base_ty {
-                Type::Record(fields) => {
-                    fields.iter()
-                        .find(|f| f.name.name == field.name)
-                        .map(|f| f.ty.clone())
-                        .ok_or_else(|| TypeError::FieldNotFound {
-                            field: field.name.clone(),
-                            record_ty: Type::Record(fields.clone()).to_string(),
-                            span: field.span,
-                        })
-                }
-                // Schema-typed values have deferred structure (gradual typing)
-                Type::Schema => Ok(Type::Schema),
-                other => Err(TypeError::NotARecord {
-                    found: other.to_string(),
-                    span: span_of(base),
-                }),
-            }
-        }
-
-        // --- Index ---
-        Expr::Index { base, index } => {
-            let base_ty = infer(env, base)?;
-            let base_ty = resolve(env, &base_ty)?;
-            check(env, index, &Type::Size)?;
-            match base_ty {
-                Type::Array(elem_ty) => Ok(*elem_ty),
-                Type::Schema => Ok(Type::Schema),
-                other => Err(TypeError::NotAnArray {
-                    found: other.to_string(),
-                    span: span_of(base),
+                    context: None,
                 }),
             }
         }
@@ -611,15 +357,6 @@ pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), Type
         return Ok(());
     }
 
-    // Empty array can be checked against any array type.
-    if let Expr::Array(elems) = expr {
-        if elems.is_empty() {
-            if matches!(expected, Type::Array(_)) {
-                return Ok(());
-            }
-        }
-    }
-
     // Sequence: infer all but the last, check the last against expected.
     if let Expr::Seq(exprs) = expr {
         if let Some((last, init)) = exprs.split_last() {
@@ -643,29 +380,22 @@ pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), Type
         return Ok(());
     }
 
-    // For: if checking against [T], check body against T.
+    // For: check body in context with schema-typed item binding.
     if let Expr::For { item, collection, body } = expr {
         let col_ty = infer(env, collection)?;
         let col_ty = resolve(env, &col_ty)?;
         match col_ty {
-            Type::Array(elem_ty) => {
-                env.bind(&item.name, *elem_ty, false);
-                if let Type::Array(expected_elem) = &expected {
-                    check(env, body, expected_elem)?;
-                } else {
-                    infer(env, body)?;
-                }
-                return Ok(());
-            }
             Type::Schema => {
                 env.bind(&item.name, Type::Schema, false);
                 infer(env, body)?;
                 return Ok(());
             }
             other => {
-                return Err(TypeError::NotAnArray {
+                return Err(TypeError::TypeMismatch {
+                    expected: "iterable collection (Schema)".to_string(),
                     found: other.to_string(),
                     span: span_of(collection),
+                    context: None,
                 });
             }
         }
@@ -772,20 +502,6 @@ pub fn infer_expr(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Type-check interpolated expressions inside a prompt's string parts.
-fn check_prompt_parts(env: &mut TypeEnv, prompt: &Prompt) -> Result<(), TypeError> {
-    match prompt {
-        Prompt::Lit(lit) => {
-            for part in &lit.parts {
-                if let StringPart::HadlExpr(expr) = part {
-                    infer(env, expr)?;
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
 /// Build the type for a workflow: curried arrow if params, else just the return type.
 fn workflow_type(params: &[Param], ret: &Type) -> Type {
     params.iter().rev().fold(ret.clone(), |acc, p| {
@@ -799,17 +515,6 @@ fn is_oracle(expr: &Expr) -> bool {
     matches!(expr, Expr::Tool { .. } | Expr::Js(..))
 }
 
-/// Trace an lvalue expression back to the root variable name.
-/// Returns `None` if the expression doesn't root in a `Var`.
-fn root_var_name(expr: &Expr) -> Option<&str> {
-    match expr {
-        Expr::Var(ident) => Some(&ident.name),
-        Expr::FieldAccess { base, .. } => root_var_name(base),
-        Expr::Index { base, .. } => root_var_name(base),
-        _ => None,
-    }
-}
-
 /// Extract a representative span from an expression (best-effort).
 fn span_of(expr: &Expr) -> Span {
     match expr {
@@ -819,8 +524,6 @@ fn span_of(expr: &Expr) -> Span {
         Expr::Var(id) => id.span,
         Expr::Let { name, .. } => name.span,
         Expr::Assign { target, .. } => target.span,
-        Expr::FieldAssign { base, .. } => span_of(base),
-        Expr::IndexAssign { base, .. } => span_of(base),
         Expr::For { item, .. } => item.span,
         Expr::Js(js) => js.span,
         _ => Span::dummy(),
@@ -833,30 +536,8 @@ fn span_of(expr: &Expr) -> Span {
 
 /// Convert a runtime `SchemaType` into a compile-time `Type`.
 ///
-/// This is the bridge for gradual typing: when a `Schema`-typed value is
-/// produced at runtime, we convert it to a concrete `Type` and re-typecheck
-/// the remainder of the workflow body.
-pub fn schema_to_type(schema: &types::SchemaType) -> Type {
-    use types::SchemaType;
-    match schema {
-        SchemaType::Null => Type::Unit,
-        SchemaType::Boolean => Type::Bool,
-        SchemaType::Integer { .. } => Type::Size,
-        SchemaType::Number { .. } => Type::Size,
-        SchemaType::String { .. } => Type::String,
-        SchemaType::Enum(_) => Type::String,
-        SchemaType::Array { items, .. } => {
-            Type::Array(Box::new(schema_to_type(items)))
-        }
-        SchemaType::Object { properties, .. } => {
-            let fields = properties.iter().map(|(name, ty)| {
-                Field {
-                    name: Ident { name: name.clone(), span: Span::dummy() },
-                    ty: schema_to_type(ty),
-                }
-            }).collect();
-            Type::Record(fields)
-        }
-        SchemaType::Ref => Type::Schema,
-    }
+/// All schemas map to the opaque `Schema` type — structural details are
+/// handled at runtime via JSON Schema validation, not at compile time.
+pub fn schema_to_type(_schema: &types::SchemaType) -> Type {
+    Type::Schema
 }
