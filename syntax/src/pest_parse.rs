@@ -687,6 +687,20 @@ workflow demo() -> String {
         assert_eq!(program.declarations.len(), 1);
     }
 
+    #[test]
+    fn parse_for_loop() {
+        let src = r#"
+workflow demo() -> String {
+    let items = js [1, 2, 3]
+    for item in items {
+        user "Item: `item`"
+    }
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 1);
+    }
+
     // ===================================================================
     // Literals
     // ===================================================================
@@ -1023,6 +1037,34 @@ workflow third(x: Bool) -> String {
         assert_eq!(names, vec!["first", "second", "third"]);
     }
 
+    #[test]
+    fn parse_type_and_workflow() {
+        let src = r#"
+type Config = Schema
+
+workflow run(cfg: Config) -> String {
+    user "config mode"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        assert_eq!(program.declarations.len(), 2);
+        match &program.declarations[0] {
+            Declaration::Type(td) => {
+                assert_eq!(td.name.name, "Config");
+                assert!(matches!(&td.ty, Type::Schema));
+            }
+            other => panic!("Expected Type declaration, got: {other:?}"),
+        }
+        match &program.declarations[1] {
+            Declaration::Workflow(wf) => {
+                assert_eq!(wf.name.name, "run");
+                assert_eq!(wf.params.len(), 1);
+                assert_eq!(wf.params[0].name.name, "cfg");
+            }
+            other => panic!("Expected Workflow, got: {other:?}"),
+        }
+    }
+
     // ===================================================================
     // Prompts
     // ===================================================================
@@ -1048,6 +1090,36 @@ workflow delegate() -> String {
                 assert_eq!(p.value, "my_agent");
             }
             other => panic!("Expected Agent, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_string_interpolation() {
+        let src = r#"
+workflow greet() -> String {
+    let name = "Alice"
+    let age = 30
+    user "Hello `name`, you are `age`"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        let user_expr = match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                &exprs[2]
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        };
+        match user_expr {
+            Expr::User(Prompt::Lit(s)) => {
+                assert!(s.value.contains("`name`"));
+                assert!(s.value.contains("`age`"));
+            }
+            other => panic!("Expected User prompt, got: {other:?}"),
         }
     }
 
