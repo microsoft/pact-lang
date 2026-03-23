@@ -124,7 +124,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if cli.tui {
-        run_tui(program, policy_validator, cli.copilot, workflow_args).await
+        run_tui(program, policy_validator, cli.copilot, workflow_args, source).await
     } else {
         run_headless(program, policy_validator, cli.copilot, workflow_args).await
     }
@@ -166,6 +166,7 @@ async fn run_tui(
     policy_validator: Option<Arc<CedarValidator>>,
     use_copilot: bool,
     args: HashMap<String, serde_json::Value>,
+    source: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, event_rx) = mpsc::unbounded_channel::<RuntimeEvent>();
     let (input_tx, input_rx) = mpsc::unbounded_channel::<String>();
@@ -205,7 +206,7 @@ async fn run_tui(
             .enable_all()
             .build()
             .expect("failed to create TUI runtime");
-        rt.block_on(dashboard::run_tui(event_rx, input_tx))
+        rt.block_on(dashboard::run_tui(event_rx, input_tx, source))
     });
 
     // Run interpreter on main thread (AST types are !Send)

@@ -1,7 +1,9 @@
-//! Event-driven TUI dashboard for HADL programs.
+//! TUI dashboard for HADL programs.
 //!
-//! Displays a log of runtime events and handles user input.
-//! Graph visualization has been removed — the dashboard is purely event-driven.
+//! Three-panel layout:
+//! - Left: workflow source code with instruction pointer
+//! - Right: train of thought (streaming reasoning)
+//! - Bottom: user input prompt
 
 use std::io;
 
@@ -18,95 +20,120 @@ use types::RuntimeEvent;
 // Dashboard state
 // ---------------------------------------------------------------------------
 
-/// Log entry with a category and message.
-#[derive(Debug, Clone)]
-pub struct LogEntry {
-    pub category: String,
-    pub message: String,
-    pub style: Style,
-}
-
 /// Dashboard state updated by runtime events.
 pub struct DashboardState {
-    pub log_entries: Vec<LogEntry>,
-    pub prompt: Option<String>,
-    pub input: String,
-    pub error: Option<String>,
-    pub finished: bool,
-    pub scroll: u16,
-    /// Current expression being evaluated (for instruction pointer).
-    pub current_expr_description: Option<String>,
+    /// Source code lines for the code panel.
+    source_lines: Vec<String>,
+    /// Current instruction pointer line (0-indexed), if known.
+    current_line: Option<usize>,
+    /// Byte offsets for each source line (for span → line mapping).
+    line_offsets: Vec<usize>,
+    /// Train of thought / reasoning text (streaming).
+    reasoning: String,
+    /// Current tool/agent description being executed.
+    current_tool: Option<String>,
+    /// User prompt waiting for input.
+    prompt: Option<String>,
+    /// Current user input text.
+    input: String,
+    /// Last result or error.
+    status: Option<String>,
+    /// Whether execution has finished.
+    finished: bool,
+    /// Scroll offset for source panel.
+    source_scroll: u16,
+    /// Scroll offset for reasoning panel.
+    reasoning_scroll: u16,
 }
 
 impl DashboardState {
-    pub fn new() -> Self {
+    pub fn new(source: &str) -> Self {
+        let source_lines: Vec<String> = source.lines().map(|l| l.to_string()).collect();
+        // Build byte offset table for span → line mapping
+        let mut line_offsets = Vec::with_capacity(source_lines.len());
+        let mut offset = 0;
+        for line in &source_lines {
+            line_offsets.push(offset);
+            offset += line.len() + 1; // +1 for newline
+        }
         Self {
-            log_entries: Vec::new(),
+            source_lines,
+            current_line: None,
+            line_offsets,
+            reasoning: String::new(),
+            current_tool: None,
             prompt: None,
             input: String::new(),
-            error: None,
+            status: None,
             finished: false,
-            scroll: 0,
-            current_expr_description: None,
+            source_scroll: 0,
+            reasoning_scroll: 0,
         }
+    }
+
+    /// Convert a byte offset to a line number.
+    fn byte_to_line(&self, byte_offset: usize) -> usize {
+        self.line_offsets
+            .iter()
+            .rposition(|&off| off <= byte_offset)
+            .unwrap_or(0)
     }
 
     /// Process a runtime event.
     pub fn handle_event(&mut self, event: RuntimeEvent) {
         match event {
             RuntimeEvent::Started => {
-                self.log("system", "Runtime started", Style::default().fg(Color::Green));
+                self.status = Some("Running...".to_string());
             }
             RuntimeEvent::WorkflowEntered(name) => {
-                self.log("workflow", &format!("Entered: {name}"), Style::default().fg(Color::Cyan));
+                self.status = Some(format!("workflow {name}"));
+            }
+            RuntimeEvent::ExprStarted { start, description, .. } => {
+                self.current_line = Some(self.byte_to_line(start));
+                self.current_tool = Some(description);
+                // Clear reasoning for new expression
+                self.reasoning.clear();
+                self.reasoning_scroll = 0;
+                // Auto-scroll source to keep IP visible
+                if let Some(line) = self.current_line {
+                    self.source_scroll = line.saturating_sub(3) as u16;
+                }
             }
             RuntimeEvent::ExprEvaluating(desc) => {
-                self.log("eval", &desc, Style::default().fg(Color::DarkGray));
-            }
-            RuntimeEvent::ExprStarted { description, .. } => {
-                self.current_expr_description = Some(description);
+                self.current_tool = Some(desc);
             }
             RuntimeEvent::UserPrompt(prompt) => {
-                self.prompt = Some(prompt.clone());
-                self.log("user", &prompt, Style::default().fg(Color::Yellow));
+                self.prompt = Some(prompt);
             }
-            RuntimeEvent::UserInput(val) => {
+            RuntimeEvent::UserInput(_) => {
                 self.prompt = None;
-                self.log("input", &format!("{val}"), Style::default().fg(Color::White));
             }
             RuntimeEvent::ToolExecuting(desc) => {
-                self.log("tool", &format!("Executing: {desc}"), Style::default().fg(Color::Blue));
+                self.current_tool = Some(desc);
             }
-            RuntimeEvent::ToolComplete(val) => {
-                self.log("tool", &format!("Complete: {val}"), Style::default().fg(Color::Green));
+            RuntimeEvent::ToolComplete(_) => {
+                self.current_tool = None;
             }
             RuntimeEvent::ReasoningDelta(delta) => {
-                self.log("think", &delta, Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC));
+                self.reasoning.push_str(&delta);
             }
             RuntimeEvent::Reasoning(text) => {
-                self.log("reason", &text, Style::default().fg(Color::DarkGray));
+                self.reasoning = text;
             }
             RuntimeEvent::AssistantDelta(delta) => {
-                self.log("assist", &delta, Style::default().fg(Color::White));
+                self.reasoning.push_str(&delta);
             }
             RuntimeEvent::Completed(val) => {
-                self.log("done", &format!("Result: {val}"), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD));
+                self.status = Some(format!("Done: {val}"));
+                self.current_line = None;
+                self.current_tool = None;
                 self.finished = true;
             }
             RuntimeEvent::Error(err) => {
-                self.error = Some(err.clone());
-                self.log("error", &err, Style::default().fg(Color::Red).add_modifier(Modifier::BOLD));
+                self.status = Some(format!("Error: {err}"));
                 self.finished = true;
             }
         }
-    }
-
-    fn log(&mut self, category: &str, message: &str, style: Style) {
-        self.log_entries.push(LogEntry {
-            category: category.to_string(),
-            message: message.to_string(),
-            style,
-        });
     }
 }
 
@@ -114,48 +141,93 @@ impl DashboardState {
 // TUI rendering
 // ---------------------------------------------------------------------------
 
-/// Render the dashboard to a frame.
+/// Render the 3-panel dashboard.
 pub fn render(state: &DashboardState, frame: &mut Frame) {
-    let chunks = Layout::default()
+    // Main layout: [top panels] [bottom input]
+    let main = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(3),
-        ])
+        .constraints([Constraint::Min(5), Constraint::Length(3)])
         .split(frame.area());
 
-    // Log panel
-    let lines: Vec<Line> = state.log_entries.iter().map(|e| {
-        Line::from(vec![
-            Span::styled(format!("[{}] ", e.category), Style::default().fg(Color::DarkGray)),
-            Span::styled(&e.message, e.style),
-        ])
-    }).collect();
+    // Top: [source code | train of thought]
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+        .split(main[0]);
 
-    let log_widget = Paragraph::new(Text::from(lines))
-        .block(Block::default().title(" Log ").borders(Borders::ALL))
+    // --- Source code panel (left) ---
+    let mut source_lines: Vec<Line> = Vec::new();
+    for (i, line) in state.source_lines.iter().enumerate() {
+        let is_current = state.current_line == Some(i);
+        let marker = if is_current { "► " } else { "  " };
+        let line_style = if is_current {
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        let num_style = Style::default().fg(Color::DarkGray);
+        source_lines.push(Line::from(vec![
+            Span::styled(format!("{:>3} ", i + 1), num_style),
+            Span::styled(marker, if is_current { Style::default().fg(Color::Yellow) } else { num_style }),
+            Span::styled(line.as_str(), line_style),
+        ]));
+    }
+
+    let title = match &state.status {
+        Some(s) => format!(" Source — {s} "),
+        None => " Source ".to_string(),
+    };
+    let source_widget = Paragraph::new(Text::from(source_lines))
+        .block(Block::default().title(title).borders(Borders::ALL).border_style(Style::default().fg(Color::Cyan)))
+        .scroll((state.source_scroll, 0));
+    frame.render_widget(source_widget, top[0]);
+
+    // --- Train of thought panel (right) ---
+    let tool_title = match &state.current_tool {
+        Some(desc) => {
+            let short = if desc.len() > 40 { &desc[..40] } else { desc.as_str() };
+            format!(" Reasoning — {short} ")
+        }
+        None => " Reasoning ".to_string(),
+    };
+
+    let reasoning_text = if state.reasoning.is_empty() {
+        "Waiting for model output...".to_string()
+    } else {
+        state.reasoning.clone()
+    };
+
+    let reasoning_widget = Paragraph::new(reasoning_text)
+        .block(Block::default().title(tool_title).borders(Borders::ALL).border_style(Style::default().fg(Color::Blue)))
         .wrap(Wrap { trim: false })
-        .scroll((state.scroll, 0));
-    frame.render_widget(log_widget, chunks[0]);
+        .scroll((state.reasoning_scroll, 0));
+    frame.render_widget(reasoning_widget, top[1]);
 
-    // Input panel
+    // --- Input panel (bottom) ---
     let input_text = if let Some(prompt) = &state.prompt {
-        format!("{prompt} > {}", state.input)
+        format!("► {prompt} > {}", state.input)
     } else if state.finished {
         "Press q to quit".to_string()
     } else {
-        state.input.clone()
+        "Running...".to_string()
     };
 
+    let input_style = if state.prompt.is_some() {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
     let input_widget = Paragraph::new(input_text)
+        .style(input_style)
         .block(Block::default().title(" Input ").borders(Borders::ALL));
-    frame.render_widget(input_widget, chunks[1]);
+    frame.render_widget(input_widget, main[1]);
 }
 
 /// Run the TUI event loop.
 pub async fn run_tui(
     mut event_rx: mpsc::UnboundedReceiver<RuntimeEvent>,
     input_tx: mpsc::UnboundedSender<String>,
+    source: String,
 ) -> io::Result<()> {
     terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -163,12 +235,11 @@ pub async fn run_tui(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let mut state = DashboardState::new();
+    let mut state = DashboardState::new(&source);
 
     loop {
         terminal.draw(|f| render(&state, f))?;
 
-        // Poll for terminal events (key presses) with a short timeout
         if event::poll(std::time::Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 match key.code {
@@ -186,10 +257,10 @@ pub async fn run_tui(
                         state.input.push(c);
                     }
                     KeyCode::Up => {
-                        state.scroll = state.scroll.saturating_sub(1);
+                        state.source_scroll = state.source_scroll.saturating_sub(1);
                     }
                     KeyCode::Down => {
-                        state.scroll = state.scroll.saturating_add(1);
+                        state.source_scroll = state.source_scroll.saturating_add(1);
                     }
                     _ => {}
                 }
