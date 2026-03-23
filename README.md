@@ -16,15 +16,15 @@ hadl examples/hello.hadl --copilot  # Run with real LLM calls
 ### Workflows & Types
 
 ```hadl
-type Person = { name: String, age: Size }
+type Person = { name: String, age: Size }   // stored as Schema + JS constructor
 
 workflow greet(name: String) -> String {
-    let greeting: String = tool "Generate a greeting for {name}"
-    user "Here you go: {greeting}"
+    let greeting: String = tool "Generate a greeting for `name`"
+    user "Here you go: `greeting`"
 }
 ```
 
-Primitives: `String`, `Size`, `Bool`, `Schema`. Composites: `[T]` arrays, `{ k: T }` records, `(A -> B)` arrows.
+Primitives: `String`, `Size`, `Bool`, `Schema`. Composites: `(A -> B)` arrow types. Structured data uses JavaScript objects/arrays via `js`.
 
 ### Prompts
 
@@ -76,7 +76,7 @@ Schemas generated at runtime become concrete types. The interpreter re-typecheck
 
 let schema: Schema = tool "Generate a user schema with name and email"
 let person: schema = tool "Generate a user named Alice"
-person.name   // field access validated against the generated schema
+user "Name: `person.name`"   // JS field access, validated against generated schema
 ```
 
 ### First-Class Workflows
@@ -124,9 +124,9 @@ hadl examples/policy_demo.hadl --arg file_path="/src/main.rs"  # Typed parameter
 | `js_demo.hadl` | JS expressions + variable access |
 | `schema_demo.hadl` | Schema mutation + re-typechecking |
 | `architect.hadl` | Meta-workflow generation loop |
-| `code_review.hadl` | For loop + records |
+| `code_review.hadl` | For loop + JS data |
 | `research.hadl` | Parallel search + synthesis |
-| `planner.hadl` | Subtask planning with record types |
+| `planner.hadl` | Subtask planning with JS objects |
 
 See [`examples/README.md`](examples/README.md) for the full list.
 
