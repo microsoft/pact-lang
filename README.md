@@ -57,14 +57,14 @@ let result: Size = js {                  // Multi-line JS block
 }
 ```
 
-### Rich String Interpolation
+### String Interpolation
 
-`{expr}` evaluates HADL expressions, `` `expr` `` evaluates JavaScript:
+`` `expr` `` inside strings evaluates JavaScript expressions via boa_engine:
 
 ```hadl
-user "Hello {person.name}, age {person.age}"   // Field access
-user "Item: {items[0]}"                         // Indexing
-user "Total: `price * quantity`"                // JS computation
+user "Hello `person.name`, age `person.age`"
+user "Item: `items[0]`"
+user "Total: `price * quantity`"
 ```
 
 ### Gradual Schema Typing

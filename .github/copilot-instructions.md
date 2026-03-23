@@ -111,13 +111,13 @@ The `Interpreter` evaluates expressions recursively:
 - Pest PEG grammar in `hadl.pest`; builder functions in `pest_parse.rs`
 - Parsing precedence: primary → postfix (`.field`, `[i]`) → comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) → sequencing (`;`)
 - Record disambiguation: type uses `:` (`{ name: String }`), expr uses `=` (`{ name = "John" }`), update uses `|` (`{ r | name = "Matt" }`)
-- String interpolation `{expr}` in string literals: HADL expressions (variables, field access, indexing) are parsed and evaluated at runtime
+- String interpolation: backtick ``expr`` evaluates JavaScript expressions inside strings via boa_engine
 - Backtick interpolation `` `expr` `` in string literals: JavaScript expressions evaluated by boa_engine at runtime
 - `js <code>` captures everything until newline or `;`; code is evaluated by boa_engine at runtime
 - `js { ... }` multi-line JS block: code between braces is evaluated as a single JS program
 - `eval wf(args)` evaluates a workflow value (first-class workflow with arrow type)
 - `tool`/`agent` expressions support `as "principal"` clause for Cedar policy enforcement
-- String interpolation: `{expr}` evaluates HADL expressions (field access, indexing), `` `expr` `` evaluates JS expressions
+- String interpolation: `` `expr` `` evaluates JS expressions inside strings (backtick-only, no curly-brace interpolation)
 
 ### Bidirectional Type Checking (syntax::check module)
 
