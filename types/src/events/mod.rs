@@ -12,6 +12,9 @@ pub enum RuntimeEvent {
     Started,
     /// Entered a workflow.
     WorkflowEntered(String),
+    /// About to evaluate an expression at a source location.
+    /// (start_byte, end_byte, description)
+    ExprStarted { start: usize, end: usize, description: String },
     /// Evaluating an expression (short description).
     ExprEvaluating(String),
     /// Waiting for user input with the given prompt.

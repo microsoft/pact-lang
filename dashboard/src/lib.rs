@@ -34,6 +34,8 @@ pub struct DashboardState {
     pub error: Option<String>,
     pub finished: bool,
     pub scroll: u16,
+    /// Current expression being evaluated (for instruction pointer).
+    pub current_expr_description: Option<String>,
 }
 
 impl DashboardState {
@@ -45,6 +47,7 @@ impl DashboardState {
             error: None,
             finished: false,
             scroll: 0,
+            current_expr_description: None,
         }
     }
 
@@ -59,6 +62,9 @@ impl DashboardState {
             }
             RuntimeEvent::ExprEvaluating(desc) => {
                 self.log("eval", &desc, Style::default().fg(Color::DarkGray));
+            }
+            RuntimeEvent::ExprStarted { description, .. } => {
+                self.current_expr_description = Some(description);
             }
             RuntimeEvent::UserPrompt(prompt) => {
                 self.prompt = Some(prompt.clone());

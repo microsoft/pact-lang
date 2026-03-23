@@ -110,6 +110,18 @@ impl<I: InputProvider> Interpreter<I> {
         }
     }
 
+    /// Emit an ExprStarted event for instruction pointer tracking.
+    fn emit_expr_started(&self, prompt: &Prompt, kind: &str) {
+        let span = match prompt {
+            Prompt::Lit(lit) => lit.span,
+        };
+        self.emit(RuntimeEvent::ExprStarted {
+            start: span.start,
+            end: span.end,
+            description: kind.to_string(),
+        });
+    }
+
     /// Run a full program: evaluate the first workflow.
     ///
     /// Arguments are bound to the workflow's parameters before evaluating the body.
@@ -270,6 +282,7 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- Prompts ---
             Expr::User(prompt) => {
+                self.emit_expr_started(prompt, "user");
                 let msg = self.eval_prompt(prompt).await?;
                 self.emit(RuntimeEvent::UserPrompt(msg.clone()));
                 let input = self.ctx.input_provider.prompt(&msg).await
@@ -279,6 +292,7 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(val)
             }
             Expr::Tool { prompt, principal } => {
+                self.emit_expr_started(prompt, "tool");
                 let desc = self.eval_prompt(prompt).await?;
                 let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("tool");
                 self.check_policy(name, &desc)?;
@@ -293,6 +307,7 @@ impl<I: InputProvider> Interpreter<I> {
                 Ok(result)
             }
             Expr::Agent { prompt, principal } => {
+                self.emit_expr_started(prompt, "agent");
                 let instruction = self.eval_prompt(prompt).await?;
                 let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("agent");
                 self.check_policy(name, &instruction)?;
@@ -309,6 +324,11 @@ impl<I: InputProvider> Interpreter<I> {
 
             // --- JavaScript ---
             Expr::Js(js_expr) => {
+                self.emit(RuntimeEvent::ExprStarted {
+                    start: js_expr.span.start,
+                    end: js_expr.span.end,
+                    description: "js".to_string(),
+                });
                 let code = interpolation::interpolate(&js_expr.code, &self.env);
                 let mut env_map = self.env.to_var_map();
                 let result = self.js.eval(&code, &env_map)
