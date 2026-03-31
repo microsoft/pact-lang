@@ -103,23 +103,19 @@ impl DashboardState {
                 self.current_tool = Some(desc);
             }
             RuntimeEvent::UserPrompt(prompt) => {
-                self.prompt = Some(prompt);
+                self.prompt = Some(prompt.clone());
+                self.reasoning = format!("Waiting for input:\n\n{prompt}");
             }
             RuntimeEvent::UserInput(val) => {
                 self.prompt = None;
-                // Show user's response in reasoning panel
-                if self.reasoning.is_empty() {
-                    self.reasoning = format!("User: {val}");
-                }
+                self.reasoning = format!("→ {val}");
             }
             RuntimeEvent::ToolExecuting(desc) => {
-                self.current_tool = Some(desc);
+                self.current_tool = Some(desc.clone());
+                self.reasoning = format!("Calling tool...\n\n{desc}");
             }
             RuntimeEvent::ToolComplete(val) => {
-                // If no streaming reasoning arrived, show the result itself
-                if self.reasoning.is_empty() {
-                    self.reasoning = format!("{val}");
-                }
+                self.reasoning = format!("{val}");
                 self.current_tool = None;
             }
             RuntimeEvent::ReasoningDelta(delta) => {
