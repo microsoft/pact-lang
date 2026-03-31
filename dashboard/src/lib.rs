@@ -260,6 +260,12 @@ pub async fn run_tui(
                     KeyCode::Char('q') if state.finished || key.modifiers.contains(KeyModifiers::CONTROL) => {
                         break;
                     }
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        break;
+                    }
+                    KeyCode::Esc => {
+                        break;
+                    }
                     KeyCode::Enter if state.prompt.is_some() => {
                         let input = std::mem::take(&mut state.input);
                         let _ = input_tx.send(input);
