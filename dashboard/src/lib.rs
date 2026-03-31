@@ -164,6 +164,10 @@ pub fn render(state: &DashboardState, frame: &mut Frame) {
         .split(main[0]);
 
     // --- Source code panel (left) ---
+    let source_area = top[0];
+    // Available width: panel width minus borders (2) minus line number (4) minus marker (2)
+    let code_width = (source_area.width as usize).saturating_sub(8);
+
     let mut source_lines: Vec<Line> = Vec::new();
     for (i, line) in state.source_lines.iter().enumerate() {
         let is_current = state.current_line == Some(i);
@@ -174,11 +178,33 @@ pub fn render(state: &DashboardState, frame: &mut Frame) {
             Style::default().fg(Color::White)
         };
         let num_style = Style::default().fg(Color::DarkGray);
-        source_lines.push(Line::from(vec![
-            Span::styled(format!("{:>3} ", i + 1), num_style),
-            Span::styled(marker, if is_current { Style::default().fg(Color::Yellow) } else { num_style }),
-            Span::styled(line.as_str(), line_style),
-        ]));
+        let wrap_style = Style::default().fg(Color::DarkGray);
+
+        if code_width > 0 && line.len() > code_width {
+            // First line: line number + marker + first chunk
+            source_lines.push(Line::from(vec![
+                Span::styled(format!("{:>3} ", i + 1), num_style),
+                Span::styled(marker, if is_current { Style::default().fg(Color::Yellow) } else { num_style }),
+                Span::styled(&line[..code_width], line_style),
+            ]));
+            // Continuation lines: blank gutter + ↩ + next chunk
+            let mut pos = code_width;
+            while pos < line.len() {
+                let end = (pos + code_width.saturating_sub(1)).min(line.len());
+                source_lines.push(Line::from(vec![
+                    Span::styled("    ", num_style),    // blank line number
+                    Span::styled("↩ ", wrap_style),     // wrap indicator
+                    Span::styled(&line[pos..end], line_style),
+                ]));
+                pos = end;
+            }
+        } else {
+            source_lines.push(Line::from(vec![
+                Span::styled(format!("{:>3} ", i + 1), num_style),
+                Span::styled(marker, if is_current { Style::default().fg(Color::Yellow) } else { num_style }),
+                Span::styled(line.as_str(), line_style),
+            ]));
+        }
     }
 
     let title = match &state.status {
