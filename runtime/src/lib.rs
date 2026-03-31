@@ -198,6 +198,23 @@ impl<I: InputProvider> Interpreter<I> {
                     Some(Type::Named(ident)) => self.env.has_schema_type(&ident.name),
                     _ => false,
                 };
+
+                // If the annotation references a schema variable, validate the value
+                if let Some(Type::Named(ident)) = ty {
+                    if self.env.get_schema_type(&ident.name).is_some() {
+                        // Reconstruct SchemaType from stored Type for validation
+                        // We need the original SchemaType — look it up from the JSON value
+                        if let Some((schema_val, _)) = self.env.get(&ident.name) {
+                            if let Ok(schema) = serde_json::from_value::<types::SchemaType>(schema_val.clone()) {
+                                schema.validate(&types::Value::from(val.clone()))
+                                    .map_err(|e| InterpreterError::SchemaTypeError(
+                                        format!("value does not match schema `{}`: {}", ident.name, e)
+                                    ))?;
+                            }
+                        }
+                    }
+                }
+
                 let schema_type = if is_schema_annotation {
                     match serde_json::from_value::<types::SchemaType>(val.clone()) {
                         Ok(schema) => Some(syntax::schema_to_type(&schema)),

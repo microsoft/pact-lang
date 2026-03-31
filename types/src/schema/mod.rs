@@ -262,7 +262,8 @@ impl SchemaType {
                     expected: "object".to_string(),
                     found: value_type_name(inner),
                 })?;
-                // Check required fields
+                // All defined properties are required unless explicitly optional
+                // Check explicitly required fields first
                 for req in required {
                     if !obj.contains_key(req) {
                         return Err(ValidationError::TypeMismatch {
@@ -271,6 +272,16 @@ impl SchemaType {
                         });
                     }
                 }
+                // Check all defined properties are present
+                for (key, _schema) in properties {
+                    if !obj.contains_key(key) {
+                        return Err(ValidationError::TypeMismatch {
+                            expected: format!("object with field '{}'", key),
+                            found: format!("object missing field '{}'", key),
+                        });
+                    }
+                }
+                // Validate property types
                 for (key, schema) in properties {
                     if let Some(v) = obj.get(key) {
                         schema.validate(&Value::from(v.clone())).map_err(|e| ValidationError::ObjectProperty {
@@ -680,8 +691,8 @@ mod tests {
         let schema = SchemaType::object(props);
 
         assert!(schema.validate(&Value::from(json!({"name": "Alice", "age": 30}))).is_ok());
-        assert!(schema.validate(&Value::from(json!({"name": "Alice"}))).is_ok()); // Missing properties allowed
-        assert!(schema.validate(&Value::from(json!({"name": 123}))).is_err());
+        assert!(schema.validate(&Value::from(json!({"name": "Alice"}))).is_err()); // Missing 'age' rejected
+        assert!(schema.validate(&Value::from(json!({"name": 123, "age": 30}))).is_err()); // Wrong type
     }
 
     #[test]

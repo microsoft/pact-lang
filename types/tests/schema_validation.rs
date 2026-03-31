@@ -259,15 +259,19 @@ mod validation {
     }
 
     #[test]
-    fn object_allows_missing_properties() {
+    fn object_rejects_missing_properties() {
         let mut props = std::collections::HashMap::new();
         props.insert("name".to_string(), SchemaType::string());
         props.insert("age".to_string(), SchemaType::integer());
         let schema = SchemaType::object(props);
 
-        // Missing properties are allowed (no "required" in our schema)
+        // All defined properties are required — missing 'age' is rejected
         let value = Value::new(json!({"name": "Alice"}));
-        assert!(value.validate(&schema).is_ok());
+        assert!(value.validate(&schema).is_err());
+
+        // Complete object passes
+        let full = Value::new(json!({"name": "Alice", "age": 30}));
+        assert!(full.validate(&schema).is_ok());
     }
 
     // ==================== Enum ====================

@@ -901,14 +901,13 @@ async fn e2e_nested_schema_annotation() {
     let result = run(
 "workflow f() -> Size {
     let meta: Schema = js { ({\"type\":\"object\",\"properties\":{\"val\":{\"type\":\"integer\"}}}) }
-    let inner: meta = js { ({\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}}}) }
-    let data: inner = js { ({\"n\": 7}) }
-    let n: Size = js data.n
+    let inner: meta = js { ({\"val\": 42}) }
+    let n: Size = js inner.val
     n
 }
 ", vec![]).await;
     assert!(result.is_ok(), "Nested schema annotation should work: {:?}", result);
-    assert_eq!(result.unwrap(), JsonValue::Number(7.into()));
+    assert_eq!(result.unwrap(), JsonValue::Number(42.into()));
 }
 
 // ─── Schema corner cases ──────────────────────────────────────────────
