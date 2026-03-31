@@ -7,11 +7,27 @@ use syntax::*;
 
 use crate::{Interpreter, InputProvider, InterpreterError};
 
-/// Coerce a JSON value to `bool`, or error.
+/// Coerce a JSON value to `bool`.
+/// Accepts: true/false, "true"/"false"/"yes"/"no", 0/1, null (false), empty string (false).
 pub(crate) fn as_bool(val: &JsonValue) -> Result<bool, InterpreterError> {
-    val.as_bool().ok_or_else(|| InterpreterError::TypeMismatch(
-        format!("expected bool, got {val}")
-    ))
+    match val {
+        JsonValue::Bool(b) => Ok(*b),
+        JsonValue::Null => Ok(false),
+        JsonValue::Number(n) => Ok(n.as_f64().map(|f| f != 0.0).unwrap_or(false)),
+        JsonValue::String(s) => {
+            let cleaned = s.trim().trim_matches('`').trim().to_lowercase();
+            match cleaned.as_str() {
+                "true" | "yes" | "1" => Ok(true),
+                "false" | "no" | "0" | "" => Ok(false),
+                _ => Err(InterpreterError::TypeMismatch(
+                    format!("expected bool, got string \"{s}\"")
+                )),
+            }
+        }
+        other => Err(InterpreterError::TypeMismatch(
+            format!("expected bool, got {other}")
+        )),
+    }
 }
 
 /// Infer a syntax::Type from a runtime JSON value (best-effort).
