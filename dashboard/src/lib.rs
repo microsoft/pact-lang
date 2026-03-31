@@ -105,13 +105,21 @@ impl DashboardState {
             RuntimeEvent::UserPrompt(prompt) => {
                 self.prompt = Some(prompt);
             }
-            RuntimeEvent::UserInput(_) => {
+            RuntimeEvent::UserInput(val) => {
                 self.prompt = None;
+                // Show user's response in reasoning panel
+                if self.reasoning.is_empty() {
+                    self.reasoning = format!("User: {val}");
+                }
             }
             RuntimeEvent::ToolExecuting(desc) => {
                 self.current_tool = Some(desc);
             }
-            RuntimeEvent::ToolComplete(_) => {
+            RuntimeEvent::ToolComplete(val) => {
+                // If no streaming reasoning arrived, show the result itself
+                if self.reasoning.is_empty() {
+                    self.reasoning = format!("{val}");
+                }
                 self.current_tool = None;
             }
             RuntimeEvent::ReasoningDelta(delta) => {
@@ -192,7 +200,13 @@ pub fn render(state: &DashboardState, frame: &mut Frame) {
     };
 
     let reasoning_text = if state.reasoning.is_empty() {
-        "Waiting for model output...".to_string()
+        if state.current_tool.is_some() {
+            "Executing...".to_string()
+        } else if state.finished {
+            "Done.".to_string()
+        } else {
+            String::new()
+        }
     } else {
         state.reasoning.clone()
     };
