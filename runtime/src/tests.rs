@@ -5,27 +5,26 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value as JsonValue;
-use tokio::sync::mpsc;
 
-use types::{RuntimeError, RuntimeEvent};
+use types::RuntimeError;
 
 use super::*;
 
-struct MockInput(Vec<String>);
+struct MockComm(Vec<String>);
 
 #[async_trait]
-impl InputProvider for MockInput {
-    async fn prompt(&self, _msg: &str) -> Result<String, RuntimeError> {
+impl UserComm for MockComm {
+    fn send(&self, _agent_id: &str, _event: types::RuntimeEvent) {}
+    async fn recv(&self) -> Result<String, RuntimeError> {
         Ok(self.0.first().cloned().unwrap_or_default())
     }
 }
 
-fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockInput> {
+fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockComm> {
     InterpreterContext {
-        input_provider: Arc::new(MockInput(inputs)),
+        comm: Arc::new(MockComm(inputs)),
         copilot_client: None,
         policy_validator: None,
-        event_tx: None,
     }
 }
 
@@ -179,14 +178,32 @@ async fn tool_with_interpolation() {
 
 // --- Event emission ---
 
+// MockCommCollector collects events for verification
+struct MockCommCollector {
+    events: std::sync::Mutex<Vec<types::RuntimeEvent>>,
+    inputs: Vec<String>,
+}
+
+#[async_trait]
+impl UserComm for MockCommCollector {
+    fn send(&self, _agent_id: &str, event: types::RuntimeEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+    async fn recv(&self) -> Result<String, types::RuntimeError> {
+        Ok(self.inputs.first().cloned().unwrap_or_default())
+    }
+}
+
 #[tokio::test]
 async fn events_emitted_during_run() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let comm = Arc::new(MockCommCollector {
+        events: std::sync::Mutex::new(Vec::new()),
+        inputs: vec!["alice".into()],
+    });
     let ctx = InterpreterContext {
-        input_provider: Arc::new(MockInput(vec!["alice".into()])),
+        comm: comm.clone(),
         copilot_client: None,
         policy_validator: None,
-        event_tx: Some(tx),
     };
     let prog = parse_program("
         workflow greet() -> String {
@@ -197,10 +214,7 @@ async fn events_emitted_during_run() {
     let mut interp = Interpreter::new(ctx);
     let _ = interp.run(&prog, &HashMap::new()).await.unwrap();
 
-    let mut events = Vec::new();
-    while let Ok(e) = rx.try_recv() {
-        events.push(e);
-    }
+    let events = comm.events.lock().unwrap();
 
     // Should have: Started, WorkflowEntered, UserPrompt, UserInput, ToolExecuting, ToolComplete, Completed
     assert!(events.iter().any(|e| matches!(e, RuntimeEvent::Started)));
@@ -243,10 +257,9 @@ async fn policy_deny_produces_error() {
     let validator = Arc::new(CedarValidator::new(spec).unwrap());
 
     let ctx = InterpreterContext {
-        input_provider: Arc::new(MockInput(vec![])),
+        comm: Arc::new(MockComm(vec![])),
         copilot_client: None,
         policy_validator: Some(validator),
-        event_tx: None,
     };
     let prog = parse_program(r#"workflow f() -> String { tool "forbidden" }"#);
     let mut interp = Interpreter::new(ctx);

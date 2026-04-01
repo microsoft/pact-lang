@@ -3,13 +3,15 @@
 //! Tree-walking evaluator over `syntax::Expr`.
 //!
 //! # Module structure
+//! - `comm` — UserComm trait for agent↔user communication
 //! - `environment` — Unified variable state (values, schema types, provenance)
 //! - `js` — JavaScript evaluation via Boa
-//! - `interpolation` — String `{var}` substitution
+//! - `interpolation` — String interpolation utilities
 //! - `provenance` — Tool call tracking
 //! - `copilot` — Copilot SDK client
 //! - `helpers` — Small pure utility functions
 
+pub mod comm;
 pub mod copilot;
 pub mod environment;
 pub mod helpers;
@@ -25,65 +27,37 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 use thiserror::Error;
-use tokio::sync::mpsc;
 
 use policy::{AuthTriplet, CedarValidator, Principal, Action, Resource};
 use syntax::*;
 use types::{RuntimeError, RuntimeEvent, Value};
 
+pub use comm::{UserComm, StdinComm, TranscriptComm, TuiComm};
 pub use copilot::CopilotClient;
 pub use helpers::json_to_type;
-pub use types::RuntimeError as RtError;
 
 use helpers::{as_bool, cmp_op};
-
-// ---------------------------------------------------------------------------
-// Input provider
-// ---------------------------------------------------------------------------
-
-/// Input provider trait for user interactions.
-#[async_trait]
-pub trait InputProvider: Send + Sync {
-    async fn prompt(&self, message: &str) -> Result<String, RuntimeError>;
-}
-
-/// Simple stdin input provider for CLI usage.
-pub struct StdinInput;
-
-#[async_trait]
-impl InputProvider for StdinInput {
-    async fn prompt(&self, message: &str) -> Result<String, RuntimeError> {
-        println!("{}", message);
-        let mut input = String::new();
-        std::io::stdin()
-            .read_line(&mut input)
-            .map_err(|e| RuntimeError::Input(e.to_string()))?;
-        Ok(input.trim().to_string())
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Interpreter
 // ---------------------------------------------------------------------------
 
 /// Runtime context passed to the interpreter.
-pub struct InterpreterContext<I: InputProvider> {
-    pub input_provider: Arc<I>,
+pub struct InterpreterContext<C: UserComm> {
+    pub comm: Arc<C>,
     pub copilot_client: Option<Arc<CopilotClient>>,
     pub policy_validator: Option<Arc<CedarValidator>>,
-    pub event_tx: Option<mpsc::UnboundedSender<RuntimeEvent>>,
 }
 
 /// The tree-walking AST interpreter.
-pub struct Interpreter<I: InputProvider> {
+pub struct Interpreter<C: UserComm> {
     /// Unified variable environment (values, schema types, provenance).
     env: environment::Environment,
     /// Monotonic counter for unique call-site IDs.
     call_counter: usize,
-    ctx: InterpreterContext<I>,
+    ctx: InterpreterContext<C>,
     /// Persistent JavaScript context for `js` expressions.
     js: js::JsRuntime,
     /// Maximum retries for self-healing schema errors (from @retries pragma).
@@ -92,8 +66,8 @@ pub struct Interpreter<I: InputProvider> {
     schema_dirty: bool,
 }
 
-impl<I: InputProvider> Interpreter<I> {
-    pub fn new(ctx: InterpreterContext<I>) -> Self {
+impl<C: UserComm> Interpreter<C> {
+    pub fn new(ctx: InterpreterContext<C>) -> Self {
         Self {
             env: environment::Environment::new(),
             call_counter: 0,
@@ -105,9 +79,7 @@ impl<I: InputProvider> Interpreter<I> {
     }
 
     fn emit(&self, event: RuntimeEvent) {
-        if let Some(tx) = &self.ctx.event_tx {
-            let _ = tx.send(event);
-        }
+        self.ctx.comm.send("interpreter", event);
     }
 
     /// Emit an ExprStarted event for instruction pointer tracking.
@@ -302,7 +274,7 @@ impl<I: InputProvider> Interpreter<I> {
                 self.emit_expr_started(prompt, "user");
                 let msg = self.eval_prompt(prompt).await?;
                 self.emit(RuntimeEvent::UserPrompt(msg.clone()));
-                let input = self.ctx.input_provider.prompt(&msg).await
+                let input = self.ctx.comm.recv().await
                     .map_err(InterpreterError::Runtime)?;
                 let val = JsonValue::String(input.clone());
                 self.emit(RuntimeEvent::UserInput(Value::new(val.clone())));

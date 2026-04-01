@@ -13,21 +13,20 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 
-use runtime::{InputProvider, Interpreter, InterpreterContext};
+use runtime::{UserComm, Interpreter, InterpreterContext};
 use types::RuntimeError;
 
 // ---------------------------------------------------------------------------
 // Test infrastructure
 // ---------------------------------------------------------------------------
 
-/// Mock input provider that yields successive values from a list.
-/// Each call to `prompt` returns the next item; wraps around to "" if exhausted.
-struct MockInput {
+/// Mock communication for tests — yields successive input values.
+struct MockComm {
     responses: Vec<String>,
     cursor: AtomicUsize,
 }
 
-impl MockInput {
+impl MockComm {
     fn new(responses: Vec<String>) -> Self {
         Self {
             responses,
@@ -37,19 +36,19 @@ impl MockInput {
 }
 
 #[async_trait]
-impl InputProvider for MockInput {
-    async fn prompt(&self, _msg: &str) -> Result<String, RuntimeError> {
+impl UserComm for MockComm {
+    fn send(&self, _agent_id: &str, _event: types::RuntimeEvent) {}
+    async fn recv(&self) -> Result<String, RuntimeError> {
         let idx = self.cursor.fetch_add(1, Ordering::SeqCst);
         Ok(self.responses.get(idx).cloned().unwrap_or_default())
     }
 }
 
-fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockInput> {
+fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockComm> {
     InterpreterContext {
-        input_provider: Arc::new(MockInput::new(inputs)),
+        comm: Arc::new(MockComm::new(inputs)),
         copilot_client: None,
         policy_validator: None,
-        event_tx: None,
     }
 }
 

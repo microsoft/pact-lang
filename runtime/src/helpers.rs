@@ -5,7 +5,7 @@
 use serde_json::Value as JsonValue;
 use syntax::*;
 
-use crate::{Interpreter, InputProvider, InterpreterError};
+use crate::{Interpreter, UserComm, InterpreterError};
 
 /// Coerce a JSON value to `bool`.
 /// Accepts: true/false, "true"/"false"/"yes"/"no", 0/1, null (false), empty string (false).
@@ -43,8 +43,8 @@ pub fn json_to_type(val: &JsonValue) -> Type {
 }
 
 /// Evaluate a numeric comparison between two expressions.
-pub(crate) async fn cmp_op<I: InputProvider>(
-    interp: &mut Interpreter<I>,
+pub(crate) async fn cmp_op<C: UserComm>(
+    interp: &mut Interpreter<C>,
     l: &Expr,
     r: &Expr,
     op: fn(f64, f64) -> bool,
