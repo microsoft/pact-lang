@@ -159,6 +159,7 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
         (Type::Size, Type::Size) => true,
         (Type::Bool, Type::Bool) => true,
         (Type::Schema, Type::Schema) => true,
+        (Type::Policy, Type::Policy) => true,
 
         // Schema is the "unknown" type in gradual typing — compatible with everything.
         // At runtime, concrete schema types will be checked.
@@ -329,6 +330,26 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
                     span: span_of(collection),
                 }),
             }
+        }
+
+        // --- Enforce: target must be Policy type ---
+        Expr::Enforce { policy } => {
+            let (ty, _) = env.lookup(&policy.name)
+                .ok_or_else(|| TypeError::UndefinedVariable {
+                    name: policy.name.clone(),
+                    span: policy.span,
+                })?
+                .clone();
+            let resolved_ty = resolve(env, &ty)?;
+            if !matches!(resolved_ty, Type::Policy) {
+                return Err(TypeError::TypeMismatch {
+                    expected: "Policy".to_string(),
+                    found: resolved_ty.to_string(),
+                    span: policy.span,
+                    context: None,
+                });
+            }
+            Ok(Type::Unit)
         }
 
         // --- Comparison operators: all return Bool ---
@@ -526,6 +547,7 @@ fn span_of(expr: &Expr) -> Span {
         Expr::Var(id) => id.span,
         Expr::Let { name, .. } => name.span,
         Expr::Assign { target, .. } => target.span,
+        Expr::Enforce { policy } => policy.span,
         Expr::For { item, .. } => item.span,
         Expr::Js(js) => js.span,
         _ => Span::dummy(),

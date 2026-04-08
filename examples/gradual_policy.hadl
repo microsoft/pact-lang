@@ -1,0 +1,42 @@
+// Gradual Policy — Dynamic Runtime Authorization
+//
+// The LLM generates a Cedar policy JSON at runtime based on the user's role.
+// The `enforce` expression activates the policy after user approval.
+// All subsequent tool calls are checked against the active policy.
+//
+// Demonstrates:
+//   - Policy type annotation on tool output
+//   - Human-in-the-loop approval before enforcement
+//   - enforce expression activating the policy
+//   - Dynamic principal via `as role` variable
+//   - Cedar forbid rules blocking salary access for analyst role
+//
+// Run: hadl examples/gradual_policy.hadl --copilot
+
+@retries 3
+
+workflow secure_data_query() -> String {
+    let role = user "What is your role? (analyst / auditor / admin)"
+
+    // LLM generates policy — stored but NOT yet active
+    let restrictions: Policy = tool "Return ONLY valid JSON, no markdown. Generate a policy for role `role`. Use exactly this structure: {\"version\":\"1.0\",\"policies\":[{\"id\":\"permit-all\",\"description\":\"baseline\",\"effect\":\"permit\",\"principal\":{\"type\":\"any\"},\"action\":{\"type\":\"any\"},\"resource\":{\"type\":\"any\"}},{\"id\":\"forbid-salary\",\"description\":\"block salary access for analyst\",\"effect\":\"forbid\",\"principal\":{\"type\":\"node_type\",\"node_type\":\"analyst\"},\"action\":{\"type\":\"execute_tool\"},\"resource\":{\"type\":\"any\"},\"conditions\":[{\"type\":\"file_matches\",\"pattern\":\"salary\"}]}],\"enforcement\":{\"mode\":\"strict\",\"fail_fast\":true,\"default_effect\":\"forbid\"}}"
+
+    // Show policy to user for approval
+    let approved: Bool = user "Policy: `restrictions`. Approve? (true/false)"
+
+    // Only activate after explicit approval
+    if (approved) {
+        enforce restrictions
+    }
+
+    // These calls are now checked against the active policy:
+    // - analyst can query public stats (allowed)
+    // - analyst cannot query salary database (blocked by forbid rule)
+    let public_stats: String = tool "Query public website usage statistics" as role
+    user "Public stats: `public_stats`"
+
+    let sensitive: String = tool "Query employee salary database" as role
+    user "Sensitive: `sensitive`"
+
+    "done"
+}

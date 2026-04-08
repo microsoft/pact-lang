@@ -1,0 +1,43 @@
+// Gradual Policy — Multi-Stage Enforcement
+//
+// Demonstrates multiple enforce points in a single workflow.
+// Each enforce activates a new policy that adds restrictions.
+// Principal validation is scoped between consecutive enforce statements.
+//
+// Stage 1: Basic role restrictions (analyst cannot access salary)
+// Stage 2: Tighter restrictions (analyst also blocked from HR data)
+//
+// Demonstrates:
+//   - Multiple enforce expressions in one workflow
+//   - Append-only policy merging (forbid rules accumulate)
+//   - Scoped principal validation between enforce points
+//   - Self-healing on invalid policy JSON via @retries
+//
+// Run: hadl examples/gradual_policy_updated.hadl --copilot
+
+@retries 3
+
+workflow staged_enforcement() -> String {
+    let role = user "What is your role? (analyst / auditor / admin)"
+
+    // Stage 1: Generate and enforce basic restrictions
+    let basic_rules: Policy = tool "Return ONLY valid JSON, no markdown. Generate a policy for role `role`. Include: 1) permit-all baseline (effect permit, principal/action/resource all type any), 2) forbid analyst from salary data (effect forbid, principal node_type analyst, action execute_tool, resource any, condition file_matches salary). Use enforcement mode strict, fail_fast true, default_effect forbid."
+
+    enforce basic_rules
+
+    // These calls are checked against basic_rules:
+    let public_data: String = tool "Query public company statistics" as role
+    user "Public data: `public_data`"
+
+    // Stage 2: Generate additional restrictions (appended to existing)
+    let hr_rules: Policy = tool "Return ONLY valid JSON, no markdown. Generate additional restrictions for role `role`. Include only: 1) permit-all baseline, 2) forbid analyst from HR records (effect forbid, principal node_type analyst, action execute_tool, resource any, condition file_matches hr_records). Use enforcement mode strict, fail_fast true, default_effect forbid."
+
+    enforce hr_rules
+
+    // After second enforce, both basic_rules AND hr_rules are active.
+    // Analyst is now blocked from both salary AND HR data.
+    let hr_data: String = tool "Query employee HR records" as role
+    user "HR data: `hr_data`"
+
+    "done"
+}

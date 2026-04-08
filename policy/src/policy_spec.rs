@@ -200,6 +200,11 @@ pub enum EnforcementMode {
 }
 
 
+/// The set of valid action type strings recognized by the system.
+const VALID_ACTION_TYPES: &[&str] = &[
+    "any", "execute_tool", "read_file", "write_file", "invoke_agent",
+];
+
 impl PolicySpec {
     /// Load policy spec from JSON file.
     pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self, Box<dyn std::error::Error>> {
@@ -207,9 +212,88 @@ impl PolicySpec {
         let spec = serde_json::from_str(&json)?;
         Ok(spec)
     }
-    
+
     /// Load policy spec from JSON string.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
+    }
+
+    /// Check if the spec contains a deny-all rule: a `forbid` with
+    /// principal=any, action=any, resource=any and no conditions.
+    /// Such a rule would block all subsequent operations in the workflow.
+    pub fn has_deny_all(&self) -> Option<&str> {
+        for policy in &self.policies {
+            if policy.effect == Effect::Forbid
+                && matches!(policy.principal, PrincipalPattern::Any)
+                && matches!(policy.action, ActionPattern::Any)
+                && matches!(policy.resource, ResourcePattern::Any)
+                && policy.conditions.is_empty()
+            {
+                return Some(&policy.id);
+            }
+        }
+        None
+    }
+
+    /// Validate that all action patterns reference known action types.
+    /// Returns the first invalid action string found, or Ok(()).
+    pub fn validate_actions(&self) -> Result<(), String> {
+        for policy in &self.policies {
+            Self::validate_action_pattern(&policy.action, &policy.id)?;
+        }
+        Ok(())
+    }
+
+    fn validate_action_pattern(pattern: &ActionPattern, policy_id: &str) -> Result<(), String> {
+        match pattern {
+            ActionPattern::Any
+            | ActionPattern::ReadFile
+            | ActionPattern::WriteFile
+            | ActionPattern::InvokeAgent
+            | ActionPattern::ExecuteTool => Ok(()),
+            ActionPattern::ActionType { action } => {
+                if VALID_ACTION_TYPES.contains(&action.as_str()) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "policy '{}' references unknown action type '{}'. \
+                         Valid types: {}",
+                        policy_id, action, VALID_ACTION_TYPES.join(", ")
+                    ))
+                }
+            }
+            ActionPattern::AnyOf { patterns } => {
+                for p in patterns {
+                    Self::validate_action_pattern(p, policy_id)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Collect all principal names (node_type values) defined across all policy rules.
+    pub fn defined_principals(&self) -> Vec<String> {
+        let mut principals = Vec::new();
+        for policy in &self.policies {
+            Self::collect_principals(&policy.principal, &mut principals);
+        }
+        principals.sort();
+        principals.dedup();
+        principals
+    }
+
+    fn collect_principals(pattern: &PrincipalPattern, out: &mut Vec<String>) {
+        match pattern {
+            PrincipalPattern::Any => {}
+            PrincipalPattern::NodeType { node_type } => {
+                out.push(node_type.clone());
+            }
+            PrincipalPattern::NodeId { .. } => {}
+            PrincipalPattern::AnyOf { patterns } => {
+                for p in patterns {
+                    Self::collect_principals(p, out);
+                }
+            }
+        }
     }
 }

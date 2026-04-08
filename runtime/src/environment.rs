@@ -22,11 +22,13 @@ pub struct Variable {
     pub schema_type: Option<Type>,
     /// How this variable was produced (tool call provenance).
     pub provenance: Option<ToolProvenance>,
+    /// Whether this variable holds a Policy value (gradual policy typing).
+    pub is_policy: bool,
 }
 
 impl Variable {
     pub fn new(value: JsonValue, mutable: bool) -> Self {
-        Self { value, mutable, schema_type: None, provenance: None }
+        Self { value, mutable, schema_type: None, provenance: None, is_policy: false }
     }
 }
 
@@ -112,6 +114,18 @@ impl Environment {
         self.vars.get(name).and_then(|v| v.provenance.as_ref())
     }
 
+    /// Mark a variable as holding a Policy value.
+    pub fn set_is_policy(&mut self, name: &str, val: bool) {
+        if let Some(var) = self.vars.get_mut(name) {
+            var.is_policy = val;
+        }
+    }
+
+    /// Check if a variable holds a Policy value.
+    pub fn is_policy(&self, name: &str) -> bool {
+        self.vars.get(name).is_some_and(|v| v.is_policy)
+    }
+
     /// Register a program-level type declaration.
     pub fn declare_type(&mut self, name: String, ty: Type) {
         self.type_declarations.insert(name, ty);
@@ -126,6 +140,8 @@ impl Environment {
                 // Schema-holding variables stay as Type::Schema so they can
                 // be used as type annotations
                 Type::Schema
+            } else if var.is_policy {
+                Type::Policy
             } else {
                 crate::json_to_type(&var.value)
             };

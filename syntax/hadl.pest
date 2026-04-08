@@ -21,12 +21,13 @@ param  = { ident ~ ":" ~ ty }
 
 ty = { ty_arrow | ty_atom }
 ty_arrow = { "(" ~ ty ~ "->" ~ ty ~ ")" }
-ty_atom = { ty_unit | ty_string | ty_size | ty_bool | ty_schema | ty_named }
+ty_atom = { ty_unit | ty_string | ty_size | ty_bool | ty_schema | ty_policy | ty_named }
 ty_unit   = { "()" }
 ty_string = { "String" }
 ty_size   = { "Size" }
 ty_bool   = { "Bool" }
 ty_schema = { "Schema" }
+ty_policy = { "Policy" }
 ty_named  = { ident }
 
 expr_seq = { expr ~ ((NEWLINE+ | ";") ~ expr)* }
@@ -35,9 +36,11 @@ cmp_op = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
 
 expr_atom = {
     let_expr | var_expr | for_expr | while_expr | if_expr
-  | eval_expr | js_expr | user_expr | tool_expr | agent_expr
+  | enforce_expr | eval_expr | js_expr | user_expr | tool_expr | agent_expr
   | paren_expr | string_lit | size_lit | bool_lit | assign_or_var
 }
+
+enforce_expr = { "enforce" ~ ident }
 
 let_expr = { "let" ~ ident ~ (":" ~ ty)? ~ "=" ~ expr }
 var_expr = { "var" ~ ident ~ (":" ~ ty)? ~ "=" ~ expr }
@@ -51,7 +54,7 @@ else_branch = { "else" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
 user_expr  = { "user" ~ string_lit }
 tool_expr  = { "tool" ~ string_lit ~ as_clause? }
 agent_expr = { "agent" ~ string_lit ~ as_clause? }
-as_clause  = { "as" ~ string_lit }
+as_clause  = { "as" ~ (string_lit | ident) }
 prompt     = { string_lit }
 
 eval_expr = { "eval" ~ expr_atom ~ "(" ~ eval_args? ~ ")" }
@@ -72,7 +75,7 @@ bool_lit = { "true" | "false" }
 ident = @{ !reserved ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 reserved = {
     ("workflow" | "type" | "let" | "var" | "for" | "in" | "while" | "if" | "else"
-    | "user" | "tool" | "agent" | "js" | "eval" | "as" | "true" | "false"
-    | "String" | "Size" | "Bool" | "Schema")
+    | "enforce" | "user" | "tool" | "agent" | "js" | "eval" | "as" | "true" | "false"
+    | "String" | "Size" | "Bool" | "Schema" | "Policy")
     ~ !(ASCII_ALPHANUMERIC | "_")
 }

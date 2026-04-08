@@ -148,6 +148,7 @@ fn build_type(pair: pest::iterators::Pair<Rule>) -> Result<Type, String> {
         Rule::ty_size => Ok(Type::Size),
         Rule::ty_bool => Ok(Type::Bool),
         Rule::ty_schema => Ok(Type::Schema),
+        Rule::ty_policy => Ok(Type::Policy),
         Rule::ty_named => {
             let ident = build_ident(first_inner(inner)?)?;
             Ok(Type::Named(ident))
@@ -163,6 +164,7 @@ fn build_type_atom(pair: pest::iterators::Pair<Rule>) -> Result<Type, String> {
         Rule::ty_size => Ok(Type::Size),
         Rule::ty_bool => Ok(Type::Bool),
         Rule::ty_schema => Ok(Type::Schema),
+        Rule::ty_policy => Ok(Type::Policy),
         Rule::ty_named => {
             let ident = build_ident(first_inner(pair)?)?;
             Ok(Type::Named(ident))
@@ -222,6 +224,7 @@ fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
         Rule::for_expr => build_for_expr(inner),
         Rule::while_expr => build_while_expr(inner),
         Rule::if_expr => build_if_expr(inner),
+        Rule::enforce_expr => build_enforce_expr(inner),
         Rule::eval_expr => build_eval_expr(inner),
         Rule::js_expr => build_js_expr(inner),
         Rule::user_expr => build_user_expr(inner),
@@ -299,6 +302,12 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     Ok(Expr::If { cond: Box::new(cond), then_body: Box::new(then_body), else_body })
 }
 
+fn build_enforce_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
+    let inner = first_inner(pair)?;
+    let policy = build_ident(inner)?;
+    Ok(Expr::Enforce { policy })
+}
+
 fn build_eval_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let mut inner = pair.into_inner();
     let func = build_expr_atom(next_pair(&mut inner, "eval function")?)?;
@@ -339,7 +348,7 @@ fn build_tool_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let str_pair = next_pair(&mut inner, "tool prompt")?;
     let prompt = Prompt::Lit(build_string(str_pair)?);
     let principal = if let Some(as_pair) = inner.next() {
-        Some(build_string(first_inner(as_pair)?)?)
+        Some(build_principal_ref(as_pair)?)
     } else {
         None
     };
@@ -351,11 +360,20 @@ fn build_agent_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let str_pair = next_pair(&mut inner, "agent prompt")?;
     let prompt = Prompt::Lit(build_string(str_pair)?);
     let principal = if let Some(as_pair) = inner.next() {
-        Some(build_string(first_inner(as_pair)?)?)
+        Some(build_principal_ref(as_pair)?)
     } else {
         None
     };
     Ok(Expr::Agent { prompt, principal })
+}
+
+fn build_principal_ref(as_pair: pest::iterators::Pair<Rule>) -> Result<PrincipalRef, String> {
+    let inner = first_inner(as_pair)?;
+    match inner.as_rule() {
+        Rule::string_lit => Ok(PrincipalRef::Lit(build_string(inner)?)),
+        Rule::ident => Ok(PrincipalRef::Var(build_ident(inner)?)),
+        _ => Err(format!("Expected string or identifier in as clause, got {:?}", inner.as_rule())),
+    }
 }
 
 fn build_assign_or_var(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
@@ -1087,7 +1105,10 @@ workflow delegate() -> String {
                     Prompt::Lit(s) => assert_eq!(s.value, "do something"),
                 }
                 let p = principal.as_ref().expect("should have principal");
-                assert_eq!(p.value, "my_agent");
+                match p {
+                    PrincipalRef::Lit(lit) => assert_eq!(lit.value, "my_agent"),
+                    PrincipalRef::Var(_) => panic!("Expected Lit principal"),
+                }
             }
             other => panic!("Expected Agent, got: {other:?}"),
         }
@@ -1224,6 +1245,50 @@ workflow bad3() -> Size {
         assert!(
             parse_program(src3).is_err(),
             "Using reserved word 'let' as identifier should fail"
+        );
+    }
+
+    #[test]
+    fn parse_enforce_expr() {
+        let src = r#"
+workflow demo() -> String {
+    let rules: Policy = tool "generate policy"
+    enforce rules
+    "done"
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        // Body is a Seq with [Let, Enforce, StringLit]
+        match &wf.body {
+            Expr::Seq(exprs) => {
+                assert_eq!(exprs.len(), 3);
+                match &exprs[1] {
+                    Expr::Enforce { policy } => {
+                        assert_eq!(policy.name, "rules");
+                    }
+                    other => panic!("Expected Enforce, got: {other:?}"),
+                }
+            }
+            other => panic!("Expected Seq, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_enforce_is_reserved() {
+        // "enforce" should not be usable as a variable name
+        let src = r#"
+workflow bad() -> Size {
+    let enforce = 1
+    enforce
+}
+"#;
+        assert!(
+            parse_program(src).is_err(),
+            "Using reserved word 'enforce' as identifier should fail"
         );
     }
 }

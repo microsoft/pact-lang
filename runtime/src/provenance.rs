@@ -4,7 +4,7 @@
 //! (via `{var}` interpolation) were used in the prompt, enabling causal-chain
 //! queries for self-healing schema retry logic.
 
-use syntax::{Expr, Prompt};
+use syntax::{Expr, PrincipalRef, Prompt};
 
 use crate::interpolation::{self, VarLookup};
 
@@ -28,28 +28,27 @@ pub fn record(
     value_expr: &Expr,
     env: &impl VarLookup,
 ) -> Option<ToolProvenance> {
-    let (prompt_str, principal) = match value_expr {
-        Expr::Tool { prompt, principal } => {
-            let p = principal.as_ref().map(|l| l.value.clone());
-            (Some(prompt), p)
-        }
-        Expr::Agent { prompt, principal } => {
-            let p = principal.as_ref().map(|l| l.value.clone());
-            (Some(prompt), p)
-        }
+    let (prompt_node, principal_ref) = match value_expr {
+        Expr::Tool { prompt, principal } => (Some(prompt), principal.as_ref()),
+        Expr::Agent { prompt, principal } => (Some(prompt), principal.as_ref()),
         _ => return None,
     };
 
-    prompt_str.and_then(|prompt| {
+    let principal = principal_ref.map(|p| match p {
+        PrincipalRef::Lit(lit) => lit.value.clone(),
+        PrincipalRef::Var(ident) => ident.name.clone(),
+    });
+
+    prompt_node.map(|prompt| {
         let raw = match prompt {
             Prompt::Lit(lit) => &lit.value,
         };
         let (_, deps) = interpolation::interpolate_tracking(raw, env);
-        Some(ToolProvenance {
+        ToolProvenance {
             prompt: raw.clone(),
             principal,
             depends_on: deps,
-        })
+        }
     })
 }
 
@@ -83,11 +82,11 @@ mod tests {
                 span: syntax::Span { start: 0, end: 15 },
                 parts: vec![],
             }),
-            principal: Some(syntax::LitStr {
+            principal: Some(PrincipalRef::Lit(syntax::LitStr {
                 value: "gpt-4".to_string(),
                 span: syntax::Span { start: 0, end: 5 },
                 parts: vec![],
-            }),
+            })),
         };
         let entry = record(&expr, &env).expect("should have provenance entry");
         assert_eq!(entry.prompt, "summarize {doc}");

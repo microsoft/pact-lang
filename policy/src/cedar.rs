@@ -17,6 +17,11 @@ pub struct CedarValidator {
 }
 
 impl CedarValidator {
+    /// Get a reference to the underlying policy specification.
+    pub fn spec(&self) -> &PolicySpec {
+        &self.spec
+    }
+
     /// Create a new Cedar validator from a policy specification.
     pub fn new(spec: PolicySpec) -> Result<Self, String> {
         let policy_set = Self::spec_to_cedar(&spec)?;

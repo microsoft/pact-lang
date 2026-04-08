@@ -127,6 +127,10 @@ impl DashboardState {
             RuntimeEvent::AssistantDelta(delta) => {
                 self.reasoning.push_str(&delta);
             }
+            RuntimeEvent::PolicyInstalled(name) => {
+                self.status = Some(format!("Policy installed: {name}"));
+                self.reasoning = format!("Gradual policy '{name}' compiled and activated.");
+            }
             RuntimeEvent::Completed(val) => {
                 self.status = Some(format!("Done: {val}"));
                 self.current_line = None;

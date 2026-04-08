@@ -114,6 +114,8 @@ pub enum Type {
     Bool,
     /// `Schema` (JSON Schema value)
     Schema,
+    /// `Policy` (Cedar policy value)
+    Policy,
     /// `(T -> T)`
     Arrow(Box<Type>, Box<Type>),
     /// A reference to a user-defined type name.
@@ -149,14 +151,18 @@ pub enum Expr {
     // --- Prompts ---
     /// `user "prompt"`
     User(Prompt),
-    /// `tool "description" [as "name"]`
-    Tool { prompt: Prompt, principal: Option<LitStr> },
-    /// `agent "instruction" [as "name"]`
-    Agent { prompt: Prompt, principal: Option<LitStr> },
+    /// `tool "description" [as "name" | as var]`
+    Tool { prompt: Prompt, principal: Option<PrincipalRef> },
+    /// `agent "instruction" [as "name" | as var]`
+    Agent { prompt: Prompt, principal: Option<PrincipalRef> },
 
     // --- JavaScript interop ---
     /// `js <expression>` — evaluate JavaScript and return a HADL value
     Js(JsExpr),
+
+    // --- Policy enforcement ---
+    /// `enforce policy_var` — install a Policy value into the active policy configuration
+    Enforce { policy: Ident },
 
     // --- Workflow evaluation ---
     /// `eval wf(arg1, arg2)` — evaluate a first-class workflow value
@@ -181,6 +187,15 @@ pub enum Expr {
     Var(Ident),
     /// `expr ; expr ; ...` — last is the return value
     Seq(Vec<Expr>),
+}
+
+/// A principal reference in an `as` clause.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PrincipalRef {
+    /// `as "analyst"` — static string literal
+    Lit(LitStr),
+    /// `as role` — dynamic variable reference
+    Var(Ident),
 }
 
 /// The argument to a prompt: a string literal with `{var}` interpolation.
@@ -209,6 +224,7 @@ impl fmt::Display for Type {
             Type::Size => write!(f, "Size"),
             Type::Bool => write!(f, "Bool"),
             Type::Schema => write!(f, "Schema"),
+            Type::Policy => write!(f, "Policy"),
             Type::Arrow(a, r) => write!(f, "({a} -> {r})"),
             Type::Named(ident) => write!(f, "{}", ident.name),
         }

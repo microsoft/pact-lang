@@ -48,7 +48,6 @@ use helpers::{as_bool, cmp_op};
 pub struct InterpreterContext<C: UserComm> {
     pub comm: Arc<C>,
     pub copilot_client: Option<Arc<CopilotClient>>,
-    pub policy_validator: Option<Arc<CedarValidator>>,
 }
 
 /// The tree-walking AST interpreter.
@@ -64,10 +63,12 @@ pub struct Interpreter<C: UserComm> {
     max_retries: usize,
     /// Set when a schema variable is mutated via Assign (triggers recheck).
     schema_dirty: bool,
+    /// Cedar policy validator — mutable so gradual policies can update it.
+    policy_validator: Option<CedarValidator>,
 }
 
 impl<C: UserComm> Interpreter<C> {
-    pub fn new(ctx: InterpreterContext<C>) -> Self {
+    pub fn new(ctx: InterpreterContext<C>, policy_validator: Option<CedarValidator>) -> Self {
         Self {
             env: environment::Environment::new(),
             call_counter: 0,
@@ -75,6 +76,7 @@ impl<C: UserComm> Interpreter<C> {
             js: js::JsRuntime::new(),
             max_retries: 3,
             schema_dirty: false,
+            policy_validator,
         }
     }
 
@@ -195,6 +197,9 @@ impl<C: UserComm> Interpreter<C> {
                 } else {
                     None
                 };
+                // Gradual policy typing: detect Policy annotation
+                let is_policy_annotation = matches!(ty, Some(Type::Policy));
+
                 // Bind the variable first (creates the entry in the environment)
                 self.env.bind(name.name.clone(), val, *mutable);
                 // Then set schema type and provenance (require var to exist)
@@ -203,6 +208,10 @@ impl<C: UserComm> Interpreter<C> {
                 }
                 if let Some(prov) = prov_entry {
                     self.env.set_provenance(&name.name, prov);
+                }
+                // Mark as policy variable for gradual policy typing
+                if is_policy_annotation {
+                    self.env.set_is_policy(&name.name, true);
                 }
                 Ok(JsonValue::Null)
             }
@@ -265,6 +274,19 @@ impl<C: UserComm> Interpreter<C> {
                             self.heal_schema_error("_", e, remaining, &type_err).await?;
                         }
                     }
+
+                    // Case 3: Enforce expression → validate, compile, install policy
+                    // (Policy-typed Let bindings no longer auto-install; the user
+                    //  must explicitly call `enforce <var>` to activate a policy.)
+                    if let Expr::Enforce { policy } = e {
+                        if self.env.is_policy(&policy.name) {
+                            if let Some((val, _)) = self.env.get(&policy.name) {
+                                let val = val.clone();
+                                let var_name = policy.name.clone();
+                                self.enforce_gradual_policy(&var_name, val, remaining).await?;
+                            }
+                        }
+                    }
                 }
                 Ok(result)
             }
@@ -283,8 +305,8 @@ impl<C: UserComm> Interpreter<C> {
             Expr::Tool { prompt, principal } => {
                 self.emit_expr_started(prompt, "tool");
                 let desc = self.eval_prompt(prompt).await?;
-                let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("tool");
-                self.check_policy(name, &desc)?;
+                let name = self.resolve_principal(principal, "tool")?;
+                self.check_policy(&name, &desc)?;
                 self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
                 let result = if let Some(client) = &self.ctx.copilot_client {
                     client.tool_call(&desc).await
@@ -298,8 +320,8 @@ impl<C: UserComm> Interpreter<C> {
             Expr::Agent { prompt, principal } => {
                 self.emit_expr_started(prompt, "agent");
                 let instruction = self.eval_prompt(prompt).await?;
-                let name = principal.as_ref().map(|p| p.value.as_str()).unwrap_or("agent");
-                self.check_policy(name, &instruction)?;
+                let name = self.resolve_principal(principal, "agent")?;
+                self.check_policy(&name, &instruction)?;
                 self.emit(RuntimeEvent::ToolExecuting(instruction.clone()));
                 let result = if let Some(client) = &self.ctx.copilot_client {
                     client.agent_call(&instruction).await
@@ -329,6 +351,25 @@ impl<C: UserComm> Interpreter<C> {
                     }
                 }
                 Ok(result)
+            }
+
+            // --- Enforce: activate a policy variable (actual work done in Seq handler) ---
+            Expr::Enforce { policy } => {
+                // Verify the variable exists and is a policy
+                if !self.env.is_policy(&policy.name) {
+                    return Err(InterpreterError::TypeMismatch(
+                        format!("`{}` is not a Policy variable", policy.name)
+                    ));
+                }
+                // The actual installation happens in the Seq handler which has
+                // access to the remaining expressions for scoped validation.
+                // When evaluated standalone (not in a Seq), install immediately.
+                if let Some((val, _)) = self.env.get(&policy.name) {
+                    let val = val.clone();
+                    let var_name = policy.name.clone();
+                    self.enforce_gradual_policy(&var_name, val, &[]).await?;
+                }
+                Ok(JsonValue::Null)
             }
 
             // --- Eval: call a first-class workflow ---
@@ -423,8 +464,8 @@ impl<C: UserComm> Interpreter<C> {
 
     /// Check Cedar policy before executing a tool or agent call.
     /// No-op if no policy validator is configured.
-    fn check_policy(&mut self, principal_name: &str, description: &str) -> Result<(), InterpreterError> {
-        if let Some(validator) = &self.ctx.policy_validator {
+    pub(crate) fn check_policy(&mut self, principal_name: &str, description: &str) -> Result<(), InterpreterError> {
+        if let Some(validator) = &self.policy_validator {
             let call_id = self.call_counter;
             self.call_counter += 1;
             let principal = Principal::new(call_id, principal_name);
@@ -449,6 +490,289 @@ impl<C: UserComm> Interpreter<C> {
         } else {
             Ok(())
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Dynamic principal resolution
+    // -----------------------------------------------------------------------
+
+    /// Resolve a principal reference to a string name.
+    /// Static `as "name"` returns the literal; dynamic `as var` looks up the variable.
+    fn resolve_principal(&self, principal: &Option<PrincipalRef>, default: &str) -> Result<String, InterpreterError> {
+        match principal {
+            Some(PrincipalRef::Lit(lit)) => Ok(lit.value.clone()),
+            Some(PrincipalRef::Var(ident)) => {
+                match self.env.get(&ident.name) {
+                    Some((JsonValue::String(s), _)) => Ok(s.clone()),
+                    Some((other, _)) => Err(InterpreterError::TypeMismatch(
+                        format!("principal `{}` must be String, got {}", ident.name, other)
+                    )),
+                    None => Err(InterpreterError::UndefinedVariable(ident.name.clone())),
+                }
+            }
+            None => Ok(default.to_string()),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Gradual policy typing
+    // -----------------------------------------------------------------------
+
+    /// Enforce a gradual policy: validate constraints, install, and check principals.
+    ///
+    /// This is the entry point called by the `enforce` expression. It performs:
+    /// 1. Deny-all guard — reject blanket forbid(any, any, any) rules
+    /// 2. Action validation — all action types must be known
+    /// 3. Install the policy via `install_gradual_policy`
+    /// 4. Scoped principal validation — check `as` clauses until the next `enforce`
+    pub(crate) async fn enforce_gradual_policy(
+        &mut self,
+        var_name: &str,
+        val: JsonValue,
+        remaining: &[Expr],
+    ) -> Result<(), InterpreterError> {
+        // 1. Deserialize for pre-install validation
+        let spec: policy::PolicySpec = serde_json::from_value(val.clone())
+            .map_err(|e| InterpreterError::PolicyError(
+                format!("invalid Policy JSON for `{}`: {}", var_name, e)
+            ))?;
+
+        // 2. Deny-all guard
+        if let Some(policy_id) = spec.has_deny_all() {
+            return Err(InterpreterError::PolicyError(format!(
+                "policy '{}' is a blanket deny-all rule (forbid any/any/any with no conditions). \
+                 This would block all subsequent operations in the workflow.",
+                policy_id
+            )));
+        }
+
+        // 3. Action validation
+        spec.validate_actions()
+            .map_err(InterpreterError::PolicyError)?;
+
+        // 4. Install the policy
+        self.install_gradual_policy(var_name, val, remaining).await?;
+
+        // 5. Scoped principal validation — collect `as` clauses from remaining
+        //    expressions up to the next `enforce`, and verify they reference
+        //    principals defined in the now-active policy configuration.
+        if let Some(validator) = &self.policy_validator {
+            let defined = validator.spec().defined_principals();
+            // If the policy only uses `any` principals (no specific node_types),
+            // skip principal validation — any role is valid.
+            if !defined.is_empty() {
+                let scope = Self::exprs_until_next_enforce(remaining);
+                let principal_refs = Self::collect_as_clauses(scope);
+                for pref in principal_refs {
+                    match pref {
+                        PrincipalRef::Lit(lit) => {
+                            if !defined.contains(&lit.value) {
+                                return Err(InterpreterError::PolicyError(format!(
+                                    "principal '{}' is not defined in any active policy rule. \
+                                     Known principals: [{}]",
+                                    lit.value, defined.join(", ")
+                                )));
+                            }
+                        }
+                        PrincipalRef::Var(ident) => {
+                            // Try to resolve the variable; skip if not yet assigned
+                            if let Some((JsonValue::String(s), _)) = self.env.get(&ident.name) {
+                                let s = s.clone();
+                                if !defined.contains(&s) {
+                                    return Err(InterpreterError::PolicyError(format!(
+                                        "principal variable `{}` = '{}' is not defined in any active policy rule. \
+                                         Known principals: [{}]",
+                                        ident.name, s, defined.join(", ")
+                                    )));
+                                }
+                            }
+                            // Variable not yet assigned — skip, defer to runtime check_policy
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Get the slice of expressions from the start until the next `enforce`.
+    fn exprs_until_next_enforce(exprs: &[Expr]) -> &[Expr] {
+        for (i, e) in exprs.iter().enumerate() {
+            if matches!(e, Expr::Enforce { .. }) {
+                return &exprs[..i];
+            }
+            // Also check inside Seq nodes
+            if let Expr::Seq(inner) = e {
+                for sub in inner {
+                    if matches!(sub, Expr::Enforce { .. }) {
+                        return &exprs[..i];
+                    }
+                }
+            }
+        }
+        exprs
+    }
+
+    /// Recursively collect all `as` clause PrincipalRefs from a slice of expressions.
+    fn collect_as_clauses(exprs: &[Expr]) -> Vec<&PrincipalRef> {
+        let mut refs = Vec::new();
+        for expr in exprs {
+            Self::collect_as_clauses_expr(expr, &mut refs);
+        }
+        refs
+    }
+
+    fn collect_as_clauses_expr<'a>(expr: &'a Expr, refs: &mut Vec<&'a PrincipalRef>) {
+        match expr {
+            Expr::Tool { principal: Some(p), .. } | Expr::Agent { principal: Some(p), .. } => {
+                refs.push(p);
+            }
+            Expr::Seq(exprs) => {
+                for e in exprs {
+                    Self::collect_as_clauses_expr(e, refs);
+                }
+            }
+            Expr::If { then_body, else_body, .. } => {
+                Self::collect_as_clauses_expr(then_body, refs);
+                if let Some(eb) = else_body {
+                    Self::collect_as_clauses_expr(eb, refs);
+                }
+            }
+            Expr::For { body, .. } => {
+                Self::collect_as_clauses_expr(body, refs);
+            }
+            Expr::While { body, .. } => {
+                Self::collect_as_clauses_expr(body, refs);
+            }
+            Expr::Let { value, .. } => {
+                Self::collect_as_clauses_expr(value, refs);
+            }
+            _ => {}
+        }
+    }
+
+    /// Validate, compile, and install a gradual policy.
+    ///
+    /// Merges with any existing policy (append-only — cannot remove existing rules).
+    /// Cedar semantics ensure forbid always wins over permit.
+    /// On compilation failure, triggers self-healing retry.
+    pub(crate) async fn install_gradual_policy(
+        &mut self,
+        var_name: &str,
+        val: JsonValue,
+        remaining: &[Expr],
+    ) -> Result<(), InterpreterError> {
+        // 1. Deserialize
+        let spec: policy::PolicySpec = match serde_json::from_value(val.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                let err_msg = format!("invalid Policy JSON for `{}`: {}", var_name, e);
+                return self.heal_policy_error(var_name, remaining, &err_msg).await;
+            }
+        };
+
+        // 2. Merge with existing (append-only)
+        let merged_spec = if let Some(existing) = &self.policy_validator {
+            let mut merged = existing.spec().policies.clone();
+            merged.extend(spec.policies.clone());
+            policy::PolicySpec {
+                policies: merged,
+                ..existing.spec().clone()
+            }
+        } else {
+            spec.clone()
+        };
+
+        // 3. Compile Cedar policies
+        match CedarValidator::new(merged_spec) {
+            Ok(validator) => {
+                self.policy_validator = Some(validator);
+                self.emit(RuntimeEvent::PolicyInstalled(var_name.to_string()));
+                Ok(())
+            }
+            Err(compile_err) => {
+                // Cedar compilation failed — attempt self-healing
+                self.heal_policy_error(var_name, remaining, &compile_err).await
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Self-healing policy errors
+    // -----------------------------------------------------------------------
+
+    /// Retry the tool call that produced a Policy value when Cedar compilation fails.
+    async fn heal_policy_error(
+        &mut self,
+        policy_var: &str,
+        _remaining: &[Expr],
+        original_err: &str,
+    ) -> Result<(), InterpreterError> {
+        let max_retries = self.max_retries;
+
+        let chain = self.env.causal_chain(policy_var);
+        if chain.is_empty() {
+            return Err(InterpreterError::PolicyError(original_err.to_string()));
+        }
+
+        for cause_var in &chain {
+            let prov = match self.env.get_provenance(cause_var) {
+                Some(p) => p.clone(),
+                None => continue,
+            };
+
+            for attempt in 1..=max_retries {
+                let retry_prompt = format!(
+                    "{}\n\n[Policy Error - attempt {}/{}] The policy JSON failed to compile:\n{}\n\
+                    Return ONLY valid JSON matching this exact schema:\n\
+                    {{\"version\":\"1.0\",\"policies\":[{{\"id\":\"<name>\",\"effect\":\"permit|forbid\",\
+                    \"principal\":{{\"type\":\"any\"}},\"action\":{{\"type\":\"any\"}},\"resource\":{{\"type\":\"any\"}},\
+                    \"conditions\":[{{\"type\":\"file_matches\",\"pattern\":\"<glob>\"}}]}}],\
+                    \"enforcement\":{{\"mode\":\"strict\",\"fail_fast\":true,\"default_effect\":\"forbid\"}}}}\n\
+                    Valid principal types: any, node_type (with node_type field). \
+                    Valid action types: any, execute_tool, read_file, write_file, invoke_agent. \
+                    Valid resource types: any. All type fields are required and lowercase.",
+                    prov.prompt, attempt, max_retries, original_err
+                );
+
+                self.emit(RuntimeEvent::ExprEvaluating(
+                    format!("retrying `{}` (attempt {}/{})", cause_var, attempt, max_retries)
+                ));
+
+                let new_val = if let Some(client) = &self.ctx.copilot_client {
+                    let (interpolated, _) = interpolation::interpolate_tracking(&retry_prompt, &self.env);
+                    client.tool_call(&interpolated).await
+                        .map_err(InterpreterError::CopilotError)?
+                } else {
+                    // No real client — can't actually retry
+                    return Err(InterpreterError::PolicyError(original_err.to_string()));
+                };
+
+                // Update the variable
+                self.env.bind(cause_var.clone(), new_val.clone(), false);
+
+                // Try compiling the policy directly (avoid recursive async)
+                if let Ok(spec) = serde_json::from_value::<policy::PolicySpec>(new_val) {
+                    let merged_spec = if let Some(existing) = &self.policy_validator {
+                        let mut merged = existing.spec().policies.clone();
+                        merged.extend(spec.policies);
+                        policy::PolicySpec { policies: merged, ..existing.spec().clone() }
+                    } else {
+                        spec
+                    };
+                    if let Ok(validator) = CedarValidator::new(merged_spec) {
+                        self.policy_validator = Some(validator);
+                        self.emit(RuntimeEvent::PolicyInstalled(policy_var.to_string()));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        Err(InterpreterError::PolicyError(format!(
+            "policy compilation failed after {} retries: {}", max_retries, original_err
+        )))
     }
 
     // -----------------------------------------------------------------------
@@ -635,6 +959,9 @@ pub enum InterpreterError {
 
     #[error("schema type error: {0}")]
     SchemaTypeError(String),
+
+    #[error("policy error: {0}")]
+    PolicyError(String),
 
     #[error(transparent)]
     Runtime(#[from] RuntimeError),

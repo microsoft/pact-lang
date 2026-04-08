@@ -513,3 +513,51 @@ fn js_any_type_when_checked() {
         }
     "#);
 }
+
+// ---------------------------------------------------------------------------
+// Enforce
+// ---------------------------------------------------------------------------
+
+#[test]
+fn enforce_policy_variable() {
+    ok(r#"
+        workflow f() -> String {
+            let rules: Policy = tool "generate"
+            enforce rules
+            "done"
+        }
+    "#);
+}
+
+#[test]
+fn enforce_named_policy_type() {
+    ok(r#"
+        type Rules = Policy
+        workflow f() -> String {
+            let r: Rules = tool "generate"
+            enforce r
+            "done"
+        }
+    "#);
+}
+
+#[test]
+fn err_enforce_string_variable() {
+    err(r#"
+        workflow f() -> String {
+            let x = "hello"
+            enforce x
+            "done"
+        }
+    "#, "type mismatch");
+}
+
+#[test]
+fn err_enforce_undefined_variable() {
+    err(r#"
+        workflow f() -> String {
+            enforce nonexistent
+            "done"
+        }
+    "#, "undefined variable");
+}

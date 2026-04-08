@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("invalid policy JSON: {e}"))?;
         let validator = CedarValidator::new(spec)
             .map_err(|e| format!("invalid policy: {e}"))?;
-        Some(Arc::new(validator))
+        Some(validator)
     } else {
         None
     };
@@ -123,7 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn run_headless_mode(
     program: syntax::Program,
-    policy_validator: Option<Arc<CedarValidator>>,
+    policy_validator: Option<CedarValidator>,
     use_copilot: bool,
     args: HashMap<String, serde_json::Value>,
     input_file: Option<std::path::PathBuf>,
@@ -142,9 +142,8 @@ async fn run_headless_mode(
         let ctx = InterpreterContext {
             comm: comm.clone(),
             copilot_client: copilot_client.clone(),
-            policy_validator,
         };
-        let mut interp = Interpreter::new(ctx);
+        let mut interp = Interpreter::new(ctx, policy_validator);
         let result = interp.run(&program, &args).await;
 
         // Write log if requested (always, even on error)
@@ -163,9 +162,8 @@ async fn run_headless_mode(
         let ctx = InterpreterContext {
             comm,
             copilot_client: copilot_client.clone(),
-            policy_validator,
         };
-        let mut interp = Interpreter::new(ctx);
+        let mut interp = Interpreter::new(ctx, policy_validator);
         let result = interp.run(&program, &args).await;
         match result {
             Ok(val) => println!("{}", serde_json::to_string_pretty(&val)?),
@@ -196,6 +194,7 @@ fn write_event_log(path: &std::path::Path, events: &[RuntimeEvent]) -> Result<()
         RuntimeEvent::AssistantDelta(delta) => serde_json::json!({"type": "assistant_delta", "content": delta}),
         RuntimeEvent::Completed(val) => serde_json::json!({"type": "completed", "value": val.inner()}),
         RuntimeEvent::Error(err) => serde_json::json!({"type": "error", "message": err}),
+        RuntimeEvent::PolicyInstalled(name) => serde_json::json!({"type": "policy_installed", "name": name}),
     }).collect();
     let json = serde_json::to_string_pretty(&entries)?;
     std::fs::write(path, json).map_err(|e| format!("failed to write log {}: {e}", path.display()))?;
@@ -209,7 +208,7 @@ fn write_event_log(path: &std::path::Path, events: &[RuntimeEvent]) -> Result<()
 
 async fn run_tui_mode(
     program: syntax::Program,
-    policy_validator: Option<Arc<CedarValidator>>,
+    policy_validator: Option<CedarValidator>,
     use_copilot: bool,
     args: HashMap<String, serde_json::Value>,
     source: String,
@@ -229,7 +228,6 @@ async fn run_tui_mode(
     let ctx = InterpreterContext {
         comm,
         copilot_client,
-        policy_validator,
     };
 
     // Run TUI on a separate OS thread (synchronous terminal I/O)
@@ -242,7 +240,7 @@ async fn run_tui_mode(
     });
 
     // Run interpreter on main thread (AST types are !Send)
-    let mut interp = Interpreter::new(ctx);
+    let mut interp = Interpreter::new(ctx, policy_validator);
     let _ = interp.run(&program, &args).await;
 
     tui_handle.join()

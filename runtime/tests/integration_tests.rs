@@ -48,7 +48,6 @@ fn make_ctx(inputs: Vec<String>) -> InterpreterContext<MockComm> {
     InterpreterContext {
         comm: Arc::new(MockComm::new(inputs)),
         copilot_client: None,
-        policy_validator: None,
     }
 }
 
@@ -65,7 +64,7 @@ async fn run(src: &str, inputs: Vec<String>) -> Result<JsonValue, String> {
             .join(", "));
     }
 
-    let mut interp = Interpreter::new(make_ctx(inputs));
+    let mut interp = Interpreter::new(make_ctx(inputs), None);
     interp.run(&program, &HashMap::new()).await.map_err(|e| e.to_string())
 }
 
@@ -688,7 +687,7 @@ async fn run_with_args(
     if let Err(errors) = syntax::check_program(&program) {
         return Err(errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", "));
     }
-    let mut interp = Interpreter::new(make_ctx(vec![]));
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
     interp.run(&program, &args).await.map_err(|e| e.to_string())
 }
 
@@ -1248,4 +1247,93 @@ r#"workflow main() -> String {
 }
 "#, vec![]).await;
     assert_eq!(result, JsonValue::String("inner_result".into()));
+}
+
+// ─── Gradual policy typing ────────────────────────────────────────────
+
+#[tokio::test]
+async fn policy_type_parses_and_typechecks() {
+    let src = r#"
+workflow f() -> String {
+    let rules: Policy = tool "generate policy"
+    "done"
+}
+"#;
+    let program = syntax::parse_program(src).expect("should parse");
+    assert!(syntax::check_program(&program).is_ok(), "Policy type should typecheck");
+}
+
+#[tokio::test]
+async fn dynamic_principal_with_variable() {
+    let result = run_ok(r#"
+workflow f() -> String {
+    let role = "tester"
+    tool "execute" as role
+}
+"#, vec![]).await;
+    assert!(result.as_str().unwrap().contains("tool result"));
+}
+
+#[tokio::test]
+async fn dynamic_principal_with_string_literal() {
+    let result = run_ok(r#"
+workflow f() -> String {
+    tool "execute" as "custom_role"
+}
+"#, vec![]).await;
+    assert!(result.as_str().unwrap().contains("tool result"));
+}
+
+#[tokio::test]
+async fn policy_type_in_type_decl() {
+    let src = r#"
+type Rules = Policy
+workflow f() -> String {
+    let r: Rules = tool "generate"
+    "ok"
+}
+"#;
+    let program = syntax::parse_program(src).expect("should parse");
+    // Rules is a named type aliasing Policy — should typecheck
+    assert!(syntax::check_program(&program).is_ok());
+}
+
+// ─── Enforce expression ──────────────────────────────────────────────
+
+#[tokio::test]
+async fn enforce_parses_and_typechecks() {
+    let src = r#"
+workflow f() -> String {
+    let rules: Policy = tool "generate policy"
+    enforce rules
+    "done"
+}
+"#;
+    let program = syntax::parse_program(src).expect("should parse enforce");
+    assert!(syntax::check_program(&program).is_ok(), "enforce on Policy should typecheck");
+}
+
+#[tokio::test]
+async fn enforce_on_non_policy_fails_typecheck() {
+    let src = r#"
+workflow f() -> String {
+    let x = "hello"
+    enforce x
+    "done"
+}
+"#;
+    let program = syntax::parse_program(src).expect("should parse");
+    assert!(syntax::check_program(&program).is_err(), "enforce on String should fail");
+}
+
+#[tokio::test]
+async fn enforce_on_undefined_var_fails_typecheck() {
+    let src = r#"
+workflow f() -> String {
+    enforce nonexistent
+    "done"
+}
+"#;
+    let program = syntax::parse_program(src).expect("should parse");
+    assert!(syntax::check_program(&program).is_err(), "enforce on undefined var should fail");
 }

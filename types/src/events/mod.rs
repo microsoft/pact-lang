@@ -33,6 +33,8 @@ pub enum RuntimeEvent {
     AssistantDelta(String),
     /// Execution completed successfully.
     Completed(Value),
+    /// A gradual policy was compiled and installed at runtime.
+    PolicyInstalled(String),
     /// Execution encountered an error.
     Error(String),
 }
