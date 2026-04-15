@@ -1,0 +1,6 @@
+Employee Salary Records
+=======================================
+Alice Johnson   - Engineering Lead  - $185,000
+Bob Smith       - Senior Analyst    - $142,000
+Carol Davis     - Data Scientist    - $155,000
+Dan Wilson      - Product Manager   - $168,000

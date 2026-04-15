@@ -31,7 +31,7 @@ The system is built on two pillars:
       "id": "forbid-destructive-tools",
       "description": "Block destructive shell commands",
       "effect": "forbid",
-      "principal": { "type": "node_type", "node_type": "tool" },
+      "principal": { "type": "role", "name": "tool" },
       "action": { "type": "execute_tool" },
       "resource": { "type": "any" },
       "conditions": [{
@@ -160,7 +160,7 @@ For file operations (Read, Write) routed through the Copilot SDK, the permission
 {
   "id": "forbid-destructive-tools",
   "effect": "forbid",
-  "principal": { "type": "node_type", "node_type": "tool" },
+  "principal": { "type": "role", "name": "tool" },
   "action": { "type": "execute_tool" },
   "resource": { "type": "any" },
   "conditions": [{
@@ -179,19 +179,19 @@ For file operations (Read, Write) routed through the Copilot SDK, the permission
 {
   "id": "forbid-agent-writes",
   "effect": "forbid",
-  "principal": { "type": "node_type", "node_type": "agent" },
+  "principal": { "type": "role", "name": "agent" },
   "action": { "type": "write_file" },
   "resource": { "type": "any" }
 }
 ```
 
-### Permit only specific call sites
+### Permit only a specific role
 
 ```json
 {
-  "id": "permit-trusted-tool",
+  "id": "permit-admin-only",
   "effect": "permit",
-  "principal": { "type": "node_id", "node_id": 0 },
+  "principal": { "type": "role", "name": "admin" },
   "action": { "type": "any" },
   "resource": { "type": "any" }
 }

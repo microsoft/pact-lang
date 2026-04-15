@@ -6,7 +6,6 @@
 //! The `Client` is the main entry point for the SDK.
 
 use crate::error::{CopilotError, Result};
-use crate::events::SessionEvent;
 use crate::jsonrpc::{StdioJsonRpcClient, TcpJsonRpcClient};
 use crate::process::{CopilotProcess, ProcessOptions};
 use crate::session::Session;
@@ -14,12 +13,11 @@ use crate::types::{
     ClientOptions, ConnectionState, GetAuthStatusResponse, GetForegroundSessionResponse,
     GetStatusResponse, LogLevel, ModelInfo, PingResponse, ProviderConfig, ResumeSessionConfig,
     SessionConfig, SessionLifecycleEvent, SessionMetadata, SetForegroundSessionResponse, StopError,
-    SDK_PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -203,6 +201,10 @@ fn normalize_tool_arguments(params: &Value) -> Value {
 }
 
 /// Handle a permission.request from the server.
+/// Handle a session/request_permission from the ACP agent.
+///
+/// ACP format: `{"sessionId": "...", "toolCallId": "...", "toolName": "Read", ...}`
+/// Expected response: `{"permission": "allow_always"}` (or allow_once, reject_once, etc.)
 async fn handle_permission_request(
     sessions: &RwLock<HashMap<String, Arc<Session>>>,
     params: &Value,
@@ -212,66 +214,43 @@ async fn handle_permission_request(
         .and_then(|v| v.as_str())
         .ok_or_else(|| CopilotError::InvalidConfig("Missing sessionId".into()))?;
 
-    // Permission request data may be nested in "permissionRequest" field
-    let perm_data = params.get("permissionRequest").unwrap_or(params);
-
     let session = sessions.read().await.get(session_id).cloned();
 
     let session = match session {
         Some(s) => s,
         None => {
-            // Default deny on unknown session
-            return Ok(json!({
-                "result": {
-                    "kind": "denied-no-approval-rule-and-could-not-request-from-user"
-                }
-            }));
+            return Ok(json!({ "permission": "reject_once" }));
         }
     };
 
-    // Build permission request
+    // Build permission request from ACP params
     use crate::types::PermissionRequest;
-    let kind = perm_data
-        .get("kind")
+    let kind = params
+        .get("toolName")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
-
-    let tool_call_id = perm_data
+    let tool_call_id = params
         .get("toolCallId")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    // Collect extension data
-    let mut extension_data = HashMap::new();
-    if let Some(obj) = perm_data.as_object() {
-        for (key, value) in obj {
-            if key != "kind" && key != "toolCallId" {
-                extension_data.insert(key.clone(), value.clone());
-            }
-        }
-    }
-
     let request = PermissionRequest {
         kind,
         tool_call_id,
-        extension_data,
+        extension_data: HashMap::new(),
     };
 
     let result = session.handle_permission_request(&request).await;
 
-    // Build response
-    let mut response = json!({
-        "result": {
-            "kind": result.kind
-        }
-    });
+    // Map SDK result to ACP permission values
+    let permission = if result.kind == "approved" {
+        "allow_always"
+    } else {
+        "reject_once"
+    };
 
-    if let Some(rules) = result.rules {
-        response["result"]["rules"] = Value::Array(rules);
-    }
-
-    Ok(response)
+    Ok(json!({ "permission": permission }))
 }
 
 /// Handle a userInput.request from the server.
@@ -520,6 +499,8 @@ pub struct Client {
     lifecycle_handlers: Arc<RwLock<HashMap<u64, LifecycleHandler>>>,
     next_lifecycle_handler_id: AtomicU64,
     models_cache: Arc<Mutex<Option<Vec<ModelInfo>>>>,
+    /// Whether the ACP initialize handshake has been sent.
+    initialized: AtomicBool,
 }
 
 impl Client {
@@ -571,6 +552,7 @@ impl Client {
             lifecycle_handlers: Arc::new(RwLock::new(HashMap::new())),
             next_lifecycle_handler_id: AtomicU64::new(1),
             models_cache: Arc::new(Mutex::new(None)),
+            initialized: AtomicBool::new(false),
         })
     }
 
@@ -606,11 +588,8 @@ impl Client {
             return Err(e);
         }
 
-        // Verify protocol version
-        if let Err(e) = self.verify_protocol_version().await {
-            *self.state.write().await = ConnectionState::Error;
-            return Err(e);
-        }
+        // ACP uses `initialize` handshake instead of `ping` — version
+        // verification happens during the first `create_session` call.
 
         // Set up event handlers
         self.setup_handlers().await?;
@@ -701,11 +680,36 @@ impl Client {
             config.provider = ProviderConfig::from_env();
         }
 
-        // Build the request
-        let params = serde_json::to_value(&config)?;
+        // ACP initialize handshake (once per connection)
+        if !self.initialized.load(Ordering::SeqCst) {
+            let init_params = json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": true
+                },
+                "clientInfo": {
+                    "name": "hadl",
+                    "title": "HADL Runtime",
+                    "version": "0.1.0"
+                }
+            });
+            self.invoke("initialize", Some(init_params)).await?;
+            self.initialized.store(true, Ordering::SeqCst);
+        }
+
+        // Build ACP session/new params — only fields the protocol accepts.
+        // The full SessionConfig is NOT sent; ACP expects {cwd, mcpServers}.
+        let cwd = config.working_directory.clone()
+            .or_else(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().to_string()))
+            .unwrap_or_else(|| ".".to_string());
+        let params = json!({
+            "cwd": cwd,
+            "mcpServers": [],
+        });
 
         // Send the request
-        let result = self.invoke("session.create", Some(params)).await?;
+        let result = self.invoke("session/new", Some(params)).await?;
 
         // Extract session ID
         let session_id = result
@@ -759,7 +763,7 @@ impl Client {
         params["sessionId"] = json!(session_id);
 
         // Send the request
-        let result = self.invoke("session.resume", Some(params)).await?;
+        let result = self.invoke("session/load", Some(params)).await?;
 
         // Extract session ID from response
         let resumed_id = result
@@ -1109,11 +1113,10 @@ impl Client {
             args.push("--allow-all-tools".to_string());
         }
 
-        args.extend(["--server".to_string(), "--log-level".to_string(), log_level]);
+        args.extend(["--acp".to_string(), "--log-level".to_string(), log_level]);
 
-        if self.options.use_stdio {
-            args.push("--stdio".to_string());
-        } else if self.options.port != 0 {
+        // ACP mode uses stdio by default, so no --stdio flag needed.
+        if !self.options.use_stdio && self.options.port != 0 {
             args.extend(["--port".to_string(), self.options.port.to_string()]);
         }
 
@@ -1196,33 +1199,6 @@ impl Client {
         Ok(())
     }
 
-    /// Verify protocol version matches.
-    async fn verify_protocol_version(&self) -> Result<()> {
-        // NOTE: We call the underlying RPC directly instead of ping() because ping() calls
-        // ensure_connected(), but we haven't set state to Connected yet.
-        let rpc = self.rpc.lock().await;
-        let rpc = rpc.as_ref().ok_or(CopilotError::NotConnected)?;
-        let result = rpc
-            .invoke("ping", Some(serde_json::json!({ "message": null })))
-            .await?;
-
-        let protocol_version = result
-            .get("protocolVersion")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32);
-
-        if let Some(version) = protocol_version {
-            if version != SDK_PROTOCOL_VERSION {
-                return Err(CopilotError::ProtocolMismatch {
-                    expected: SDK_PROTOCOL_VERSION,
-                    actual: version,
-                });
-            }
-        }
-
-        Ok(())
-    }
-
     /// Set up notification and request handlers.
     async fn setup_handlers(&self) -> Result<()> {
         let rpc = self.rpc.lock().await;
@@ -1230,41 +1206,80 @@ impl Client {
 
         // Clone Arc references for the handlers
         let sessions = Arc::clone(&self.sessions);
-        let lifecycle_handlers = Arc::clone(&self.lifecycle_handlers);
 
-        // Set up notification handler for session events and lifecycle events
+        // Ordered notification channel — the handler enqueues synchronously,
+        // a single task processes FIFO so streaming deltas stay in order.
+        let (notify_tx, mut notify_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+
+        // Notification handler: just enqueue (non-blocking, preserves arrival order)
         rpc.set_notification_handler(move |method, params| {
-            if method == "session.event" {
-                let sessions = Arc::clone(&sessions);
-                let params = params.clone();
-
-                // Spawn a task to handle the event
-                tokio::spawn(async move {
-                    if let Some(session_id) = params.get("sessionId").and_then(|v| v.as_str()) {
-                        if let Some(session) = sessions.read().await.get(session_id) {
-                            if let Some(event_data) = params.get("event") {
-                                if let Ok(event) = SessionEvent::from_json(event_data) {
-                                    session.dispatch_event(event).await;
-                                }
-                            }
-                        }
-                    }
-                });
-            } else if method == "session.lifecycle" {
-                let lifecycle_handlers = Arc::clone(&lifecycle_handlers);
-                let params = params.clone();
-
-                tokio::spawn(async move {
-                    if let Ok(event) = serde_json::from_value::<SessionLifecycleEvent>(params) {
-                        let handlers = lifecycle_handlers.read().await;
-                        for handler in handlers.values() {
-                            handler(&event);
-                        }
-                    }
-                });
-            }
+            let _ = notify_tx.send((method.to_string(), params.clone()));
         })
         .await;
+
+        // Single processing task — events dispatched in the order they arrived
+        tokio::spawn(async move {
+            use crate::events::{
+                AssistantMessageDeltaData, SessionEvent, SessionEventData,
+            };
+            use std::sync::atomic::{AtomicU64, Ordering as AtomOrd};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+
+            while let Some((method, params)) = notify_rx.recv().await {
+                if method != "session/update" {
+                    continue;
+                }
+
+                let session_id = match params.get("sessionId").and_then(|v| v.as_str()) {
+                    Some(s) => s.to_string(),
+                    None => continue,
+                };
+
+                let update = match params.get("update") {
+                    Some(u) => u,
+                    None => continue,
+                };
+
+                let update_type = update
+                    .get("sessionUpdate")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+
+                if update_type == "agent_message_chunk" {
+                    let text = update
+                        .get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("");
+
+                    if !text.is_empty() {
+                        if let Some(session) = sessions.read().await.get(&session_id) {
+                            let event = SessionEvent {
+                                id: format!(
+                                    "acp-delta-{}",
+                                    SEQ.fetch_add(1, AtomOrd::Relaxed)
+                                ),
+                                timestamp: chrono::Utc::now().to_rfc3339(),
+                                event_type: "assistant.message_delta".to_string(),
+                                parent_id: None,
+                                ephemeral: Some(true),
+                                data: SessionEventData::AssistantMessageDelta(
+                                    AssistantMessageDeltaData {
+                                        message_id: session_id.clone(),
+                                        delta_content: text.to_string(),
+                                        total_response_size_bytes: None,
+                                        parent_tool_call_id: None,
+                                    },
+                                ),
+                            };
+                            session.dispatch_event(event).await;
+                        }
+                    }
+                }
+                // tool_call, tool_call_update, etc. — ignored in HADL
+            }
+        });
 
         // Clone Arc references for request handler
         let sessions_for_requests = Arc::clone(&self.sessions);
@@ -1280,7 +1295,7 @@ impl Client {
             Box::pin(async move {
                 let result = match method.as_str() {
                     "tool.call" => handle_tool_call(&sessions, &params).await,
-                    "permission.request" => handle_permission_request(&sessions, &params).await,
+                    "session/request_permission" => handle_permission_request(&sessions, &params).await,
                     "userInput.request" => handle_user_input_request(&sessions, &params).await,
                     "hooks.invoke" => handle_hooks_invoke(&sessions, &params).await,
                     _ => {

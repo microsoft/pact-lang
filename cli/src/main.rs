@@ -36,6 +36,10 @@ struct Cli {
     #[arg(long)]
     copilot: bool,
 
+    /// Copilot model to use (e.g. gpt-4.1, claude-sonnet-4)
+    #[arg(long)]
+    model: Option<String>,
+
     /// Skip type checking (run program without type validation)
     #[arg(long)]
     no_typecheck: bool,
@@ -111,9 +115,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if cli.tui {
-        run_tui_mode(program, policy_validator, cli.copilot, workflow_args, source).await
+        run_tui_mode(program, policy_validator, cli.copilot, cli.model.clone(), workflow_args, source).await
     } else {
-        run_headless_mode(program, policy_validator, cli.copilot, workflow_args, cli.input, cli.log).await
+        run_headless_mode(program, policy_validator, cli.copilot, cli.model.clone(), workflow_args, cli.input, cli.log).await
     }
 }
 
@@ -125,12 +129,13 @@ async fn run_headless_mode(
     program: syntax::Program,
     policy_validator: Option<CedarValidator>,
     use_copilot: bool,
+    model: Option<String>,
     args: HashMap<String, serde_json::Value>,
     input_file: Option<std::path::PathBuf>,
     log_file: Option<std::path::PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let copilot_client = if use_copilot {
-        Some(Arc::new(CopilotClient::init(None).await?))
+        Some(Arc::new(CopilotClient::init_with_model(None, model).await?))
     } else {
         None
     };
@@ -210,6 +215,7 @@ async fn run_tui_mode(
     program: syntax::Program,
     policy_validator: Option<CedarValidator>,
     use_copilot: bool,
+    model: Option<String>,
     args: HashMap<String, serde_json::Value>,
     source: String,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -219,7 +225,7 @@ async fn run_tui_mode(
     let copilot_client = if use_copilot {
         // For streaming, copilot also needs to send events via the comm channel
         // We clone the sender from TuiComm's internal event_tx
-        Some(Arc::new(CopilotClient::init(None).await?))
+        Some(Arc::new(CopilotClient::init_with_model(None, model).await?))
     } else {
         None
     };

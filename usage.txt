@@ -1,0 +1,6 @@
+Monthly API Usage Report
+========================
+January 2026:  142,300 requests
+February 2026: 158,720 requests
+March 2026:    175,410 requests
+April 2026:    163,890 requests

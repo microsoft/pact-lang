@@ -95,8 +95,7 @@ impl PolicyValidator {
     fn matches_principal(&self, principal: &Principal, pattern: &PrincipalPattern) -> bool {
         match pattern {
             PrincipalPattern::Any => true,
-            PrincipalPattern::NodeType { node_type } => &principal.node_type == node_type,
-            PrincipalPattern::NodeId { node_id } => principal.node_id == *node_id,
+            PrincipalPattern::Role { name } => &principal.node_type == name,
             PrincipalPattern::AnyOf { patterns } => patterns
                 .iter()
                 .any(|p| self.matches_principal(principal, p)),

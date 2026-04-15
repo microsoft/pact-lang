@@ -13,7 +13,7 @@
       "id": "forbid-tool-destructive-commands",
       "description": "Prevent destructive tool commands",
       "effect": "forbid",
-      "principal": { "type": "node_type", "node_type": "tool" },
+      "principal": { "type": "role", "name": "tool" },
       "action": { "type": "execute_tool" },
       "resource": { "type": "any" },
       "conditions": [

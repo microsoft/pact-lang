@@ -13,7 +13,7 @@
       "id": "forbid-analyst-sensitive-data",
       "description": "Analysts cannot query salary or financial data",
       "effect": "forbid",
-      "principal": { "type": "node_type", "node_type": "analyst" },
+      "principal": { "type": "role", "name": "analyst" },
       "action": { "type": "execute_tool" },
       "resource": { "type": "any" },
       "conditions": [

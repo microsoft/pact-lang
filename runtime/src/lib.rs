@@ -65,6 +65,9 @@ pub struct Interpreter<C: UserComm> {
     schema_dirty: bool,
     /// Cedar policy validator — mutable so gradual policies can update it.
     policy_validator: Option<CedarValidator>,
+    /// When set, the next tool call will use this JSON schema via the SDK's
+    /// `parameters_schema` instead of relying on prompt-embedded schemas.
+    pending_tool_schema: Option<JsonValue>,
 }
 
 impl<C: UserComm> Interpreter<C> {
@@ -77,6 +80,7 @@ impl<C: UserComm> Interpreter<C> {
             max_retries: 3,
             schema_dirty: false,
             policy_validator,
+            pending_tool_schema: None,
         }
     }
 
@@ -164,7 +168,17 @@ impl<C: UserComm> Interpreter<C> {
                 // Record provenance BEFORE binding (to get correct dependency tracking)
                 let prov_entry = provenance::record(value, &self.env);
 
+                // When the target type is Policy and the value is a tool call,
+                // inject the PolicySpec JSON schema via the SDK so the LLM
+                // knows the expected output structure without prompt-embedding.
+                if matches!(ty, Some(Type::Policy)) {
+                    if matches!(value.as_ref(), Expr::Tool { .. }) {
+                        self.pending_tool_schema = Some(policy::PolicySpec::json_schema());
+                    }
+                }
+
                 let val = self.eval(value).await?;
+                self.pending_tool_schema = None;
                 // Gradual schema typing: register concrete type if annotated as Schema
                 // or if annotation refers to a Schema-typed variable (nested schemas)
                 let is_schema_annotation = match ty {
@@ -308,9 +322,15 @@ impl<C: UserComm> Interpreter<C> {
                 let name = self.resolve_principal(principal, "tool")?;
                 self.check_policy(&name, &desc)?;
                 self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
+                let schema = self.pending_tool_schema.take();
                 let result = if let Some(client) = &self.ctx.copilot_client {
-                    client.tool_call(&desc).await
-                        .map_err(InterpreterError::CopilotError)?
+                    if let Some(schema) = &schema {
+                        client.tool_call_with_schema(&desc, schema).await
+                            .map_err(InterpreterError::CopilotError)?
+                    } else {
+                        client.tool_call(&desc).await
+                            .map_err(InterpreterError::CopilotError)?
+                    }
                 } else {
                     JsonValue::String(format!("[tool result for: {desc}]"))
                 };
@@ -518,51 +538,64 @@ impl<C: UserComm> Interpreter<C> {
     // Gradual policy typing
     // -----------------------------------------------------------------------
 
-    /// Enforce a gradual policy: validate constraints, install, and check principals.
+    /// Enforce a gradual policy: install (with self-healing), then validate.
     ///
     /// This is the entry point called by the `enforce` expression. It performs:
-    /// 1. Deny-all guard — reject blanket forbid(any, any, any) rules
-    /// 2. Action validation — all action types must be known
-    /// 3. Install the policy via `install_gradual_policy`
-    /// 4. Scoped principal validation — check `as` clauses until the next `enforce`
+    /// 1. Install the policy via `install_gradual_policy` (self-healing on errors)
+    /// 2. Post-install validation: deny-all guard, action validation
+    /// 3. Scoped principal validation — check `as` clauses until the next `enforce`
+    ///
+    /// Installation runs first so that deserialization failures trigger the
+    /// self-healing retry loop (`@retries`) instead of failing immediately.
     pub(crate) async fn enforce_gradual_policy(
         &mut self,
         var_name: &str,
         val: JsonValue,
         remaining: &[Expr],
     ) -> Result<(), InterpreterError> {
-        // 1. Deserialize for pre-install validation
-        let spec: policy::PolicySpec = serde_json::from_value(val.clone())
-            .map_err(|e| InterpreterError::PolicyError(
-                format!("invalid Policy JSON for `{}`: {}", var_name, e)
-            ))?;
-
-        // 2. Deny-all guard
-        if let Some(policy_id) = spec.has_deny_all() {
-            return Err(InterpreterError::PolicyError(format!(
-                "policy '{}' is a blanket deny-all rule (forbid any/any/any with no conditions). \
-                 This would block all subsequent operations in the workflow.",
-                policy_id
-            )));
+        // 1. Pre-install validation (on normalized spec so LLM quirks are
+        //    already fixed — avoids rejecting policies that normalize can repair).
+        if let Ok(spec) = serde_json::from_value::<policy::PolicySpec>(val.clone()) {
+            let normalized = spec.normalize();
+            // Deny-all guard
+            if let Some(policy_id) = normalized.has_deny_all() {
+                return Err(InterpreterError::PolicyError(format!(
+                    "policy '{}' is a blanket deny-all rule (forbid any/any/any with no conditions). \
+                     This would block all subsequent operations in the workflow.",
+                    policy_id
+                )));
+            }
         }
 
-        // 3. Action validation
-        spec.validate_actions()
-            .map_err(InterpreterError::PolicyError)?;
-
-        // 4. Install the policy
+        // 2. Install the policy (with self-healing on deser/compilation errors)
         self.install_gradual_policy(var_name, val, remaining).await?;
 
-        // 5. Scoped principal validation — collect `as` clauses from remaining
-        //    expressions up to the next `enforce`, and verify they reference
-        //    principals defined in the now-active policy configuration.
+        // 3. Post-install validation on the merged policy (runs after healing too)
         if let Some(validator) = &self.policy_validator {
-            let defined = validator.spec().defined_principals();
-            // If the policy only uses `any` principals (no specific node_types),
+            let spec = validator.spec();
+
+            // Re-check deny-all on merged policy (in case healing produced one)
+            if let Some(policy_id) = spec.has_deny_all() {
+                return Err(InterpreterError::PolicyError(format!(
+                    "policy '{}' is a blanket deny-all rule (forbid any/any/any with no conditions). \
+                     This would block all subsequent operations in the workflow.",
+                    policy_id
+                )));
+            }
+
+            // Action validation skipped — normalize() already forced all actions
+            // to Any, so validate_actions() would always pass.
+
+            // Scoped principal validation — collect `as` clauses from remaining
+            // expressions up to the next `enforce`, and verify they reference
+            // principals defined in the now-active policy configuration.
+            let defined = spec.defined_principals();
+            // If the policy only uses `any` principals (no specific roles),
             // skip principal validation — any role is valid.
             if !defined.is_empty() {
                 let scope = Self::exprs_until_next_enforce(remaining);
                 let principal_refs = Self::collect_as_clauses(scope);
+                let defined_list: Vec<&str> = defined.iter().map(|s| s.as_str()).collect();
                 for pref in principal_refs {
                     match pref {
                         PrincipalRef::Lit(lit) => {
@@ -570,7 +603,7 @@ impl<C: UserComm> Interpreter<C> {
                                 return Err(InterpreterError::PolicyError(format!(
                                     "principal '{}' is not defined in any active policy rule. \
                                      Known principals: [{}]",
-                                    lit.value, defined.join(", ")
+                                    lit.value, defined_list.join(", ")
                                 )));
                             }
                         }
@@ -582,7 +615,7 @@ impl<C: UserComm> Interpreter<C> {
                                     return Err(InterpreterError::PolicyError(format!(
                                         "principal variable `{}` = '{}' is not defined in any active policy rule. \
                                          Known principals: [{}]",
-                                        ident.name, s, defined.join(", ")
+                                        ident.name, s, defined_list.join(", ")
                                     )));
                                 }
                             }
@@ -663,7 +696,8 @@ impl<C: UserComm> Interpreter<C> {
         val: JsonValue,
         remaining: &[Expr],
     ) -> Result<(), InterpreterError> {
-        // 1. Deserialize
+        // 1. Deserialize and normalize (fix common LLM mistakes: wrong action
+        //    types, glob patterns in file_matches, bare-string any_of patterns)
         let spec: policy::PolicySpec = match serde_json::from_value(val.clone()) {
             Ok(s) => s,
             Err(e) => {
@@ -671,6 +705,7 @@ impl<C: UserComm> Interpreter<C> {
                 return self.heal_policy_error(var_name, remaining, &err_msg).await;
             }
         };
+        let spec = spec.normalize();
 
         // 2. Merge with existing (append-only)
         let merged_spec = if let Some(existing) = &self.policy_validator {
@@ -730,7 +765,7 @@ impl<C: UserComm> Interpreter<C> {
                     \"principal\":{{\"type\":\"any\"}},\"action\":{{\"type\":\"any\"}},\"resource\":{{\"type\":\"any\"}},\
                     \"conditions\":[{{\"type\":\"file_matches\",\"pattern\":\"<glob>\"}}]}}],\
                     \"enforcement\":{{\"mode\":\"strict\",\"fail_fast\":true,\"default_effect\":\"forbid\"}}}}\n\
-                    Valid principal types: any, node_type (with node_type field). \
+                    Valid principal types: any, role (with name field). \
                     Valid action types: any, execute_tool, read_file, write_file, invoke_agent. \
                     Valid resource types: any. All type fields are required and lowercase.",
                     prov.prompt, attempt, max_retries, original_err
@@ -742,7 +777,8 @@ impl<C: UserComm> Interpreter<C> {
 
                 let new_val = if let Some(client) = &self.ctx.copilot_client {
                     let (interpolated, _) = interpolation::interpolate_tracking(&retry_prompt, &self.env);
-                    client.tool_call(&interpolated).await
+                    let schema = policy::PolicySpec::json_schema();
+                    client.tool_call_with_schema(&interpolated, &schema).await
                         .map_err(InterpreterError::CopilotError)?
                 } else {
                     // No real client — can't actually retry

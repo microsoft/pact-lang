@@ -242,23 +242,22 @@ impl Session {
 
     /// Send a message to the session.
     ///
-    /// Returns the message ID.
+    /// In ACP mode, `session/prompt` blocks until the turn is done, so the
+    /// returned string is the session ID (not a message ID).  Streaming
+    /// updates arrive as `session/update` notifications while the RPC call
+    /// is pending.
     pub async fn send(&self, options: impl Into<MessageOptions>) -> Result<String> {
         let options = options.into();
         let params = serde_json::json!({
             "sessionId": self.session_id,
-            "prompt": options.prompt,
-            "attachments": options.attachments,
-            "mode": options.mode,
+            "prompt": [{"type": "text", "text": options.prompt}],
         });
 
-        let result = (self.invoke_fn)("session.send", Some(params)).await?;
+        // session/prompt blocks until the turn completes.  The response
+        // contains {"stopReason": "end_turn"} (or similar).
+        let _result = (self.invoke_fn)("session/prompt", Some(params)).await?;
 
-        result
-            .get("messageId")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| CopilotError::Protocol("Missing messageId in response".into()))
+        Ok(self.session_id.clone())
     }
 
     /// Abort the current message processing.
@@ -548,7 +547,7 @@ impl Session {
             "sessionId": self.session_id,
         });
 
-        (self.invoke_fn)("session.destroy", Some(params)).await?;
+        (self.invoke_fn)("session/close", Some(params)).await?;
         Ok(())
     }
 }
@@ -615,55 +614,161 @@ impl Session {
     /// Returns the last `AssistantMessage` event, or `None` if session
     /// became idle without producing an assistant message.
     /// Uses the specified timeout, or 60 seconds if None.
+    ///
+    /// In ACP mode the RPC call blocks until the turn ends, so we subscribe
+    /// to events first and run both concurrently.
     pub async fn send_and_wait(
         &self,
         options: impl Into<MessageOptions>,
         timeout: Option<Duration>,
     ) -> Result<Option<SessionEvent>> {
-        self.send(options).await?;
-        self.wait_for_idle(timeout).await
+        let timeout_dur = timeout.unwrap_or(Self::DEFAULT_TIMEOUT);
+        let options = options.into();
+
+        // Subscribe BEFORE sending.
+        let mut subscription = self.subscribe();
+        let mut last_assistant_message: Option<SessionEvent> = None;
+
+        // Build and fire the request concurrently.
+        let params = serde_json::json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": options.prompt}],
+        });
+        let invoke_fn = Arc::clone(&self.invoke_fn);
+        let send_handle = tokio::spawn(async move {
+            (invoke_fn)("session/prompt", Some(params)).await
+        });
+
+        let result = tokio::time::timeout(timeout_dur, async {
+            tokio::pin!(send_handle);
+
+            loop {
+                tokio::select! {
+                    event = subscription.recv() => {
+                        match event {
+                            Ok(event) => match &event.data {
+                                SessionEventData::AssistantMessage(_) => {
+                                    last_assistant_message = Some(event);
+                                }
+                                SessionEventData::AssistantMessageDelta(_) => {
+                                    // Deltas are intermediate; we track the full message
+                                }
+                                SessionEventData::SessionIdle(_) => {
+                                    break;
+                                }
+                                SessionEventData::SessionError(err) => {
+                                    return Err(CopilotError::Protocol(format!(
+                                        "Session error: {}",
+                                        err.message
+                                    )));
+                                }
+                                _ => {}
+                            },
+                            Err(broadcast::error::RecvError::Closed) => {
+                                return Err(CopilotError::ConnectionClosed);
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        }
+                    }
+                    resp = &mut send_handle => {
+                        match resp {
+                            Ok(Ok(_)) => break,
+                            Ok(Err(e)) => return Err(e),
+                            Err(e) => return Err(CopilotError::Protocol(format!(
+                                "send task panicked: {}", e
+                            ))),
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await;
+
+        match result {
+            Ok(Ok(())) => Ok(last_assistant_message),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(CopilotError::Timeout(timeout_dur)),
+        }
     }
 
     /// Send a message and wait for the response content as a string.
     ///
-    /// Convenience method that collects all assistant message/delta content.
+    /// In ACP mode, `session/prompt` blocks until the turn is done.  While the
+    /// RPC call is pending, `session/update` notifications stream in as
+    /// `AssistantMessageDelta` events.  We subscribe **before** sending so no
+    /// events are missed, then run the RPC call and event collection
+    /// concurrently.
+    ///
     /// Uses the specified timeout, or 60 seconds if None.
     pub async fn send_and_collect(
         &self,
         options: impl Into<MessageOptions>,
         timeout: Option<Duration>,
     ) -> Result<String> {
-        let timeout = timeout.unwrap_or(Self::DEFAULT_TIMEOUT);
-        self.send(options).await?;
+        let timeout_dur = timeout.unwrap_or(Self::DEFAULT_TIMEOUT);
+        let options = options.into();
 
+        // Subscribe BEFORE sending so we don't miss any notifications.
         let mut subscription = self.subscribe();
+
+        // Build the request params.
+        let params = serde_json::json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": options.prompt}],
+        });
+
+        // Fire the session/prompt RPC call concurrently.
+        // It will resolve when the LLM turn is complete.
+        let invoke_fn = Arc::clone(&self.invoke_fn);
+        let send_handle = tokio::spawn(async move {
+            (invoke_fn)("session/prompt", Some(params)).await
+        });
+
         let mut content = String::new();
 
-        let result = tokio::time::timeout(timeout, async {
+        let result = tokio::time::timeout(timeout_dur, async {
+            tokio::pin!(send_handle);
+
             loop {
-                match subscription.recv().await {
-                    Ok(event) => match &event.data {
-                        SessionEventData::AssistantMessage(msg) => {
-                            content.push_str(&msg.content);
+                tokio::select! {
+                    // Process streaming events from session/update notifications
+                    event = subscription.recv() => {
+                        match event {
+                            Ok(event) => match &event.data {
+                                SessionEventData::AssistantMessage(msg) => {
+                                    content.push_str(&msg.content);
+                                }
+                                SessionEventData::AssistantMessageDelta(delta) => {
+                                    content.push_str(&delta.delta_content);
+                                }
+                                SessionEventData::SessionIdle(_) => {
+                                    break;
+                                }
+                                SessionEventData::SessionError(err) => {
+                                    return Err(CopilotError::Protocol(format!(
+                                        "Session error: {}",
+                                        err.message
+                                    )));
+                                }
+                                _ => {}
+                            },
+                            Err(broadcast::error::RecvError::Closed) => {
+                                return Err(CopilotError::ConnectionClosed);
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
                         }
-                        SessionEventData::AssistantMessageDelta(delta) => {
-                            content.push_str(&delta.delta_content);
-                        }
-                        SessionEventData::SessionIdle(_) => {
-                            break;
-                        }
-                        SessionEventData::SessionError(err) => {
-                            return Err(CopilotError::Protocol(format!(
-                                "Session error: {}",
-                                err.message
-                            )));
-                        }
-                        _ => {}
-                    },
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err(CopilotError::ConnectionClosed);
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    // The RPC response arrived — the turn is done
+                    resp = &mut send_handle => {
+                        match resp {
+                            Ok(Ok(_)) => break,
+                            Ok(Err(e)) => return Err(e),
+                            Err(e) => return Err(CopilotError::Protocol(format!(
+                                "send task panicked: {}", e
+                            ))),
+                        }
+                    }
                 }
             }
             Ok(())
@@ -673,7 +778,7 @@ impl Session {
         match result {
             Ok(Ok(())) => Ok(content),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err(CopilotError::Timeout(timeout)),
+            Err(_) => Err(CopilotError::Timeout(timeout_dur)),
         }
     }
 }
@@ -684,7 +789,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     fn mock_invoke(_method: &str, _params: Option<Value>) -> InvokeFuture {
-        Box::pin(async { Ok(serde_json::json!({"messageId": "test-msg-123"})) })
+        Box::pin(async { Ok(serde_json::json!({"stopReason": "end_turn"})) })
     }
 
     fn mock_invoke_with_events(method: &str, _params: Option<Value>) -> InvokeFuture {
@@ -700,7 +805,7 @@ mod tests {
                     }]
                 }));
             }
-            Ok(serde_json::json!({"messageId": "test-msg-123"}))
+            Ok(serde_json::json!({"stopReason": "end_turn"}))
         })
     }
 

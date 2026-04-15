@@ -1,6 +1,7 @@
 //! Policy specification types and parsing.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// A complete policy specification file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,21 +63,40 @@ pub enum Effect {
 pub enum PrincipalPattern {
     /// Match any principal
     Any,
-    
-    /// Match specific node type
-    NodeType {
-        node_type: String,  // "user", "tool", "agent"
+
+    /// Match a specific role string (e.g. "analyst", "admin", "auditor")
+    Role {
+        name: String,
     },
-    
-    /// Match specific node ID
-    NodeId {
-        node_id: usize,
-    },
-    
+
     /// Match any of multiple patterns
     AnyOf {
+        #[serde(deserialize_with = "deserialize_principal_patterns")]
         patterns: Vec<PrincipalPattern>,
     },
+}
+
+/// Custom deserializer that accepts both `[{"type":"role","name":"x"}]` (correct)
+/// and `["x","y"]` (bare strings from LLMs) as principal patterns.
+fn deserialize_principal_patterns<'de, D>(deserializer: D) -> Result<Vec<PrincipalPattern>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Vec<serde_json::Value> = Vec::deserialize(deserializer)?;
+    let mut patterns = Vec::new();
+    for item in raw {
+        match item {
+            serde_json::Value::String(name) => {
+                patterns.push(PrincipalPattern::Role { name });
+            }
+            other => {
+                let p: PrincipalPattern = serde_json::from_value(other)
+                    .map_err(serde::de::Error::custom)?;
+                patterns.push(p);
+            }
+        }
+    }
+    Ok(patterns)
 }
 
 /// Pattern matching actions (what).
@@ -200,12 +220,226 @@ pub enum EnforcementMode {
 }
 
 
+impl PolicySpec {
+    /// Normalize an LLM-generated policy spec so it works with the Cedar engine.
+    ///
+    /// Fixes common LLM mistakes:
+    /// 1. Forces all action types to `Any` (runtime only uses ExecuteTool,
+    ///    so specific types like read_file/write_file never match).
+    /// 2. Strips glob syntax from file_matches patterns (`**/*salary*` → `salary`).
+    /// 3. Expands `AnyOf` principal patterns into separate per-role policies.
+    pub fn normalize(mut self) -> Self {
+        let mut expanded = Vec::new();
+        for mut policy in self.policies.drain(..) {
+            // Sanitize conditions (extract keywords from globs/regexes)
+            Self::normalize_conditions(&mut policy.conditions);
+            // Force action to Any only when conditions provide specificity.
+            // Without conditions, keeping the original action avoids turning
+            // a targeted forbid into a blanket deny-all.
+            if !policy.conditions.is_empty() {
+                policy.action = ActionPattern::Any;
+            }
+
+            // Expand AnyOf into individual role policies
+            match &policy.principal {
+                PrincipalPattern::AnyOf { patterns } => {
+                    for p in patterns {
+                        let mut clone = policy.clone();
+                        clone.principal = p.clone();
+                        clone.id = format!("{}-{}", policy.id, match p {
+                            PrincipalPattern::Role { name } => name.as_str(),
+                            _ => "any",
+                        });
+                        expanded.push(clone);
+                    }
+                }
+                _ => expanded.push(policy),
+            }
+        }
+        self.policies = expanded;
+        self
+    }
+
+    /// Normalize conditions: extract clean keywords from whatever pattern the
+    /// LLM generated (globs, regexes, etc.) since Cedar `like` only does `*` wildcards.
+    fn normalize_conditions(conditions: &mut Vec<Condition>) {
+        let mut replacement = Vec::new();
+        for cond in conditions.drain(..) {
+            match cond {
+                Condition::FileMatches { pattern } => {
+                    let keywords = Self::extract_keywords(&pattern);
+                    if keywords.len() <= 1 {
+                        replacement.push(Condition::FileMatches {
+                            pattern: keywords.into_iter().next().unwrap_or(pattern),
+                        });
+                    } else {
+                        // Multiple keywords → Or condition
+                        replacement.push(Condition::Or {
+                            conditions: keywords
+                                .into_iter()
+                                .map(|k| Condition::FileMatches { pattern: k })
+                                .collect(),
+                        });
+                    }
+                }
+                Condition::Or { mut conditions } => {
+                    Self::normalize_conditions(&mut conditions);
+                    replacement.push(Condition::Or { conditions });
+                }
+                Condition::And { mut conditions } => {
+                    Self::normalize_conditions(&mut conditions);
+                    replacement.push(Condition::And { conditions });
+                }
+                Condition::Not { condition } => {
+                    let mut v = vec![*condition];
+                    Self::normalize_conditions(&mut v);
+                    replacement.push(Condition::Not {
+                        condition: Box::new(v.into_iter().next().unwrap()),
+                    });
+                }
+            }
+        }
+        *conditions = replacement;
+    }
+
+    /// Extract clean keywords from a pattern that may contain globs, regex, or
+    /// other syntax the LLM hallucinated.  Returns simple alphanumeric words
+    /// suitable for Cedar's `like "*keyword*"` matching.
+    ///
+    /// Examples:
+    /// - `"salary"` → `["salary"]`
+    /// - `"**/*salar*"` → `["salar"]`
+    /// - `"(?i).*(unblind|treatment[_-]?assignment).*"` → `["unblind", "treatment", "assignment"]`
+    fn extract_keywords(pattern: &str) -> Vec<String> {
+        // Split on anything that isn't alphanumeric or underscore
+        let words: Vec<String> = pattern
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .map(|w| w.to_lowercase())
+            .filter(|w| w.len() >= 4)
+            // Filter out regex noise like "i" from (?i)
+            .filter(|w| !matches!(w.as_str(), "true" | "false" | "null" | "type" | "file"))
+            .collect();
+
+        // Deduplicate while preserving order
+        let mut seen = HashSet::new();
+        let unique: Vec<String> = words
+            .into_iter()
+            .filter(|w| seen.insert(w.clone()))
+            .collect();
+
+        if unique.is_empty() {
+            // Last resort: strip all non-alphanumeric and return the whole thing
+            let fallback: String = pattern.chars().filter(|c| c.is_alphanumeric()).collect();
+            if fallback.is_empty() {
+                vec![pattern.to_string()]
+            } else {
+                vec![fallback]
+            }
+        } else {
+            unique
+        }
+    }
+}
+
 /// The set of valid action type strings recognized by the system.
 const VALID_ACTION_TYPES: &[&str] = &[
     "any", "execute_tool", "read_file", "write_file", "invoke_agent",
 ];
 
 impl PolicySpec {
+    /// Return a JSON Schema describing the expected shape of a PolicySpec value.
+    ///
+    /// This schema is passed to the Copilot SDK `parameters_schema` so the LLM
+    /// knows how to structure its output when generating a policy.
+    pub fn json_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "required": ["policies"],
+            "properties": {
+                "version": { "type": "string", "default": "1.0" },
+                "policies": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "effect", "principal", "action", "resource"],
+                        "properties": {
+                            "id": { "type": "string" },
+                            "description": { "type": "string" },
+                            "effect": { "type": "string", "enum": ["permit", "forbid"] },
+                            "principal": {
+                                "oneOf": [
+                                    {
+                                        "type": "object",
+                                        "properties": { "type": { "const": "any" } },
+                                        "required": ["type"]
+                                    },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "type": { "const": "role" },
+                                            "name": { "type": "string" }
+                                        },
+                                        "required": ["type", "name"]
+                                    },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "type": { "const": "any_of" },
+                                            "patterns": { "type": "array" }
+                                        },
+                                        "required": ["type", "patterns"]
+                                    }
+                                ]
+                            },
+                            "action": {
+                                "oneOf": [
+                                    {
+                                        "type": "object",
+                                        "properties": { "type": { "const": "any" } },
+                                        "required": ["type"]
+                                    },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "type": { "type": "string", "enum": ["execute_tool", "read_file", "write_file", "invoke_agent"] }
+                                        },
+                                        "required": ["type"]
+                                    }
+                                ]
+                            },
+                            "resource": {
+                                "type": "object",
+                                "properties": { "type": { "const": "any" } },
+                                "required": ["type"]
+                            },
+                            "conditions": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["type"],
+                                    "properties": {
+                                        "type": { "type": "string", "enum": ["file_matches", "and", "or", "not"] },
+                                        "pattern": { "type": "string" },
+                                        "conditions": { "type": "array" },
+                                        "condition": { "type": "object" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "enforcement": {
+                    "type": "object",
+                    "properties": {
+                        "mode": { "type": "string", "enum": ["strict", "audit", "disabled"] },
+                        "fail_fast": { "type": "boolean" },
+                        "default_effect": { "type": "string", "enum": ["permit", "forbid"] }
+                    }
+                }
+            }
+        })
+    }
+
     /// Load policy spec from JSON file.
     pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self, Box<dyn std::error::Error>> {
         let json = std::fs::read_to_string(path)?;
@@ -271,24 +505,21 @@ impl PolicySpec {
         }
     }
 
-    /// Collect all principal names (node_type values) defined across all policy rules.
-    pub fn defined_principals(&self) -> Vec<String> {
-        let mut principals = Vec::new();
+    /// Collect all principal role names defined across all policy rules.
+    pub fn defined_principals(&self) -> HashSet<String> {
+        let mut principals = HashSet::new();
         for policy in &self.policies {
             Self::collect_principals(&policy.principal, &mut principals);
         }
-        principals.sort();
-        principals.dedup();
         principals
     }
 
-    fn collect_principals(pattern: &PrincipalPattern, out: &mut Vec<String>) {
+    fn collect_principals(pattern: &PrincipalPattern, out: &mut HashSet<String>) {
         match pattern {
             PrincipalPattern::Any => {}
-            PrincipalPattern::NodeType { node_type } => {
-                out.push(node_type.clone());
+            PrincipalPattern::Role { name } => {
+                out.insert(name.clone());
             }
-            PrincipalPattern::NodeId { .. } => {}
             PrincipalPattern::AnyOf { patterns } => {
                 for p in patterns {
                     Self::collect_principals(p, out);

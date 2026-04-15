@@ -23,9 +23,39 @@ impl CedarValidator {
     }
 
     /// Create a new Cedar validator from a policy specification.
+    ///
+    /// Automatically injects a permit-all-default policy (effect permit,
+    /// principal/action/resource all type any) so that everything is allowed
+    /// unless explicitly forbidden by other rules.
     pub fn new(spec: PolicySpec) -> Result<Self, String> {
+        let spec = Self::ensure_permit_all_default(spec);
         let policy_set = Self::spec_to_cedar(&spec)?;
         Ok(Self { policy_set, spec })
+    }
+
+    /// Ensure the spec contains a permit-all-default policy.
+    /// If one already exists (a permit with principal=any, action=any, resource=any,
+    /// no conditions), it is left in place; otherwise one is prepended.
+    fn ensure_permit_all_default(mut spec: PolicySpec) -> PolicySpec {
+        let has_permit_all = spec.policies.iter().any(|p| {
+            p.effect == Effect::Permit
+                && matches!(p.principal, PrincipalPattern::Any)
+                && matches!(p.action, ActionPattern::Any)
+                && matches!(p.resource, ResourcePattern::Any)
+                && p.conditions.is_empty()
+        });
+        if !has_permit_all {
+            spec.policies.insert(0, Policy {
+                id: "permit-all-default".to_string(),
+                description: "Baseline permit — everything allowed unless explicitly forbidden".to_string(),
+                effect: Effect::Permit,
+                principal: PrincipalPattern::Any,
+                action: ActionPattern::Any,
+                resource: ResourcePattern::Any,
+                conditions: vec![],
+            });
+        }
+        spec
     }
 
     /// Create a filtered validator scoped to specific policy IDs.
@@ -117,21 +147,17 @@ impl CedarValidator {
 
         // Principal attribute checks
         match &policy.principal {
-            PrincipalPattern::NodeType { node_type } => {
+            PrincipalPattern::Role { name } => {
                 when_conditions
-                    .push(format!("  principal.node_type == \"{}\"", node_type));
+                    .push(format!("  principal.node_type == \"{}\"", name));
             }
             PrincipalPattern::AnyOf { patterns } => {
                 let checks: Vec<String> = patterns
                     .iter()
                     .filter_map(|p| match p {
-                        PrincipalPattern::NodeType { node_type } => {
-                            Some(format!("principal.node_type == \"{}\"", node_type))
+                        PrincipalPattern::Role { name } => {
+                            Some(format!("principal.node_type == \"{}\"", name))
                         }
-                        PrincipalPattern::NodeId { node_id } => Some(format!(
-                            "principal == HADL::Node::\"node_{}\"",
-                            node_id
-                        )),
                         _ => None,
                     })
                     .collect();
@@ -237,10 +263,7 @@ impl CedarValidator {
     fn principal_to_cedar(pattern: &PrincipalPattern) -> String {
         match pattern {
             PrincipalPattern::Any => "".to_string(),
-            PrincipalPattern::NodeType { .. } => "is HADL::Node".to_string(),
-            PrincipalPattern::NodeId { node_id } => {
-                format!("== HADL::Node::\"node_{}\"", node_id)
-            }
+            PrincipalPattern::Role { .. } => "is HADL::Node".to_string(),
             PrincipalPattern::AnyOf { .. } => "is HADL::Node".to_string(),
         }
     }

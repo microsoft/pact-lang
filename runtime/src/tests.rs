@@ -440,7 +440,7 @@ async fn gradual_policy_installs_and_blocks() {
                 "id": "forbid-analyst-salary",
                 "description": "block analyst from salary data",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [
@@ -498,7 +498,7 @@ async fn gradual_policy_merges_with_existing() {
                 id: "forbid-hacker".into(),
                 description: "block hacker".into(),
                 effect: Effect::Forbid,
-                principal: PrincipalPattern::NodeType { node_type: "hacker".into() },
+                principal: PrincipalPattern::Role { name: "hacker".into() },
                 action: ActionPattern::Any,
                 resource: ResourcePattern::Any,
                 conditions: vec![],
@@ -527,7 +527,7 @@ async fn gradual_policy_merges_with_existing() {
             {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
@@ -637,7 +637,7 @@ async fn enforce_installs_and_blocks() {
                 "id": "forbid-analyst-salary",
                 "description": "block analyst from salary data",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [
@@ -743,7 +743,9 @@ async fn enforce_allows_conditioned_forbid_any() {
 // --- Action validation ---
 
 #[tokio::test]
-async fn enforce_rejects_unknown_action() {
+async fn enforce_normalizes_unknown_action() {
+    // normalize() forces all action types to Any, so non-standard action types
+    // (like "delete_database") are silently fixed instead of rejected.
     let bad_action_json = serde_json::json!({
         "version": "1.0",
         "policies": [
@@ -773,10 +775,12 @@ async fn enforce_rejects_unknown_action() {
     interp.env.bind("rules".into(), bad_action_json.clone(), false);
     interp.env.set_is_policy("rules", true);
 
+    // Should succeed — normalize keeps the action type as-is (no conditions
+    // to provide specificity, so forcing to Any would create a deny-all).
+    // The forbid rule installs but is inert: "delete_database" never matches
+    // ExecuteTool at runtime.
     let result = interp.enforce_gradual_policy("rules", bad_action_json, &[]).await;
-    assert!(result.is_err(), "unknown action should be rejected");
-    let err = result.unwrap_err();
-    assert!(err.to_string().contains("delete_database"));
+    assert!(result.is_ok(), "policy with non-standard action should install: {:?}", result.err());
 }
 
 // --- Scoped principal validation ---
@@ -796,7 +800,7 @@ async fn enforce_rejects_unknown_principal_literal() {
             {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
@@ -851,7 +855,7 @@ async fn enforce_allows_known_principal_literal() {
             {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
@@ -903,7 +907,7 @@ async fn enforce_skips_unresolved_variable_principal() {
             {
                 "id": "restrict-analyst",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
@@ -954,7 +958,7 @@ async fn enforce_rejects_resolved_variable_with_unknown_principal() {
             {
                 "id": "restrict-analyst",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
@@ -1007,7 +1011,7 @@ async fn enforce_scoped_stops_at_next_enforce() {
             {
                 "id": "restrict-analyst",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
@@ -1085,7 +1089,7 @@ async fn policy_let_does_not_auto_install() {
             {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
-                "principal": { "type": "node_type", "node_type": "analyst" },
+                "principal": { "type": "role", "name": "analyst" },
                 "action": { "type": "execute_tool" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]

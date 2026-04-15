@@ -3,7 +3,7 @@
 
 //! Transport layer for the Copilot SDK.
 //!
-//! Provides async byte I/O and Content-Length message framing (LSP-style).
+//! Provides async byte I/O and NDJSON (Newline-Delimited JSON) message framing.
 
 use crate::error::{CopilotError, Result};
 use std::future::Future;
@@ -111,20 +111,17 @@ impl Transport for StdioTransport {
 }
 
 // =============================================================================
-// Content-Length Message Framer (LSP-style)
+// NDJSON Message Framer
 // =============================================================================
 
-/// Handles Content-Length header framing for JSON-RPC messages.
+/// Handles NDJSON (Newline-Delimited JSON) framing for JSON-RPC messages.
 ///
 /// Message format:
 /// ```text
-/// Content-Length: <length>\r\n
-/// \r\n
-/// <json-rpc-message>
+/// <json-rpc-message>\n
 /// ```
 ///
-/// This is the standard LSP (Language Server Protocol) framing used by
-/// StreamJsonRpc's HeaderDelimitedMessageHandler.
+/// Each message is a single line of JSON terminated by a newline character.
 pub struct MessageFramer<T: Transport> {
     transport: T,
     buffer: Vec<u8>,
@@ -146,9 +143,9 @@ where
         Self { writer }
     }
 
-    /// Write a message with Content-Length framing.
+    /// Write a message with NDJSON framing (one JSON object per line).
     pub async fn write_message(&mut self, message: &str) -> Result<()> {
-        let frame = format!("Content-Length: {}\r\n\r\n{}", message.len(), message);
+        let frame = format!("{}\n", message);
         self.writer
             .write_all(frame.as_bytes())
             .await
@@ -181,65 +178,18 @@ where
         }
     }
 
-    /// Read a complete framed message.
+    /// Read a complete NDJSON message (one line).
+    ///
+    /// Reads lines until a non-empty line is found, then returns it trimmed.
     pub async fn read_message(&mut self) -> Result<String> {
-        // Read headers until empty line
-        let mut content_length: Option<usize> = None;
-
         loop {
             let line = self.read_line().await?;
-
-            // Empty line signals end of headers
-            if line.is_empty() {
-                break;
+            let trimmed = line.trim().to_string();
+            if !trimmed.is_empty() {
+                return Ok(trimmed);
             }
-
-            // Parse Content-Length header (case-insensitive)
-            let lower_line = line.to_lowercase();
-            if let Some(value) = lower_line.strip_prefix("content-length:") {
-                let value_str = value.trim();
-                content_length = Some(value_str.parse().map_err(|_| {
-                    CopilotError::Protocol(format!("Invalid Content-Length value: {}", value_str))
-                })?);
-            }
+            // Skip empty lines
         }
-
-        let content_length = content_length
-            .ok_or_else(|| CopilotError::Protocol("Missing Content-Length header".into()))?;
-
-        // Read the message body
-        let mut message = vec![0u8; content_length];
-        self.read_exact(&mut message).await?;
-
-        String::from_utf8(message)
-            .map_err(|e| CopilotError::Protocol(format!("Invalid UTF-8 in message: {}", e)))
-    }
-
-    /// Read exactly n bytes.
-    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
-        let mut total_read = 0;
-
-        // First, use any buffered data
-        while total_read < buf.len() && self.buffer_pos < self.buffer_len {
-            buf[total_read] = self.buffer[self.buffer_pos];
-            total_read += 1;
-            self.buffer_pos += 1;
-        }
-
-        // Read remaining directly from reader
-        while total_read < buf.len() {
-            let bytes_read = self
-                .reader
-                .read(&mut buf[total_read..])
-                .await
-                .map_err(CopilotError::Transport)?;
-            if bytes_read == 0 {
-                return Err(CopilotError::ConnectionClosed);
-            }
-            total_read += bytes_read;
-        }
-
-        Ok(())
     }
 
     /// Read a single line (up to \r\n or \n).
@@ -313,46 +263,23 @@ impl<T: Transport> MessageFramer<T> {
         }
     }
 
-    /// Read a complete framed message.
+    /// Read a complete NDJSON message (one line).
     ///
-    /// Returns the message content (without headers).
+    /// Reads lines until a non-empty line is found, then returns it trimmed.
     pub async fn read_message(&mut self) -> Result<String> {
-        // Read headers until empty line
-        let mut content_length: Option<usize> = None;
-
         loop {
             let line = self.read_line().await?;
-
-            // Empty line signals end of headers
-            if line.is_empty() {
-                break;
+            let trimmed = line.trim().to_string();
+            if !trimmed.is_empty() {
+                return Ok(trimmed);
             }
-
-            // Parse Content-Length header (case-insensitive)
-            let lower_line = line.to_lowercase();
-            if let Some(value) = lower_line.strip_prefix("content-length:") {
-                let value_str = value.trim();
-                content_length = Some(value_str.parse().map_err(|_| {
-                    CopilotError::Protocol(format!("Invalid Content-Length value: {}", value_str))
-                })?);
-            }
-            // Ignore other headers (e.g., Content-Type)
+            // Skip empty lines
         }
-
-        let content_length = content_length
-            .ok_or_else(|| CopilotError::Protocol("Missing Content-Length header".into()))?;
-
-        // Read the message body
-        let mut message = vec![0u8; content_length];
-        self.read_exact(&mut message).await?;
-
-        String::from_utf8(message)
-            .map_err(|e| CopilotError::Protocol(format!("Invalid UTF-8 in message: {}", e)))
     }
 
-    /// Write a message with Content-Length framing.
+    /// Write a message with NDJSON framing (one JSON object per line).
     pub async fn write_message(&mut self, message: &str) -> Result<()> {
-        let frame = format!("Content-Length: {}\r\n\r\n{}", message.len(), message);
+        let frame = format!("{}\n", message);
         self.transport.write(frame.as_bytes()).await
     }
 
@@ -374,29 +301,6 @@ impl<T: Transport> MessageFramer<T> {
     // =========================================================================
     // Private helpers
     // =========================================================================
-
-    /// Read exactly n bytes.
-    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
-        let mut total_read = 0;
-
-        // First, use any buffered data
-        while total_read < buf.len() && self.buffer_pos < self.buffer_len {
-            buf[total_read] = self.buffer[self.buffer_pos];
-            total_read += 1;
-            self.buffer_pos += 1;
-        }
-
-        // Read remaining directly from transport
-        while total_read < buf.len() {
-            let bytes_read = self.transport.read(&mut buf[total_read..]).await?;
-            if bytes_read == 0 {
-                return Err(CopilotError::ConnectionClosed);
-            }
-            total_read += bytes_read;
-        }
-
-        Ok(())
-    }
 
     /// Read a single line (up to \r\n or \n).
     async fn read_line(&mut self) -> Result<String> {
@@ -538,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_message() {
-        let data = b"Content-Length: 13\r\n\r\n{\"test\":true}";
+        let data = b"{\"test\":true}\n";
         let transport = MemoryTransport::new(data.to_vec());
         let mut framer = MessageFramer::new(transport);
 
@@ -547,19 +451,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_read_message_lf_only() {
-        // Some implementations use LF only
-        let data = b"Content-Length: 13\n\n{\"test\":true}";
-        let transport = MemoryTransport::new(data.to_vec());
-        let mut framer = MessageFramer::new(transport);
-
-        let message = framer.read_message().await.unwrap();
-        assert_eq!(message, "{\"test\":true}");
-    }
-
-    #[tokio::test]
-    async fn test_read_message_with_extra_headers() {
-        let data = b"Content-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"test\":true}";
+    async fn test_read_message_skips_empty_lines() {
+        let data = b"\n\n{\"test\":true}\n";
         let transport = MemoryTransport::new(data.to_vec());
         let mut framer = MessageFramer::new(transport);
 
@@ -575,13 +468,12 @@ mod tests {
         framer.write_message("{\"test\":true}").await.unwrap();
 
         let written = framer.transport().written_data();
-        assert_eq!(written, b"Content-Length: 13\r\n\r\n{\"test\":true}");
+        assert_eq!(written, b"{\"test\":true}\n");
     }
 
     #[tokio::test]
     async fn test_read_multiple_messages() {
-        let data =
-            b"Content-Length: 13\r\n\r\n{\"test\":true}Content-Length: 14\r\n\r\n{\"test\":false}";
+        let data = b"{\"test\":true}\n{\"test\":false}\n";
         let transport = MemoryTransport::new(data.to_vec());
         let mut framer = MessageFramer::new(transport);
 
@@ -593,23 +485,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_missing_content_length() {
-        let data = b"Content-Type: application/json\r\n\r\n{\"test\":true}";
-        let transport = MemoryTransport::new(data.to_vec());
-        let mut framer = MessageFramer::new(transport);
-
-        let result = framer.read_message().await;
-        assert!(result.is_err());
-        if let Err(CopilotError::Protocol(msg)) = result {
-            assert!(msg.contains("Missing Content-Length"));
-        } else {
-            panic!("Expected Protocol error");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_case_insensitive_header() {
-        let data = b"content-length: 13\r\n\r\n{\"test\":true}";
+    async fn test_read_message_with_crlf() {
+        // NDJSON should also handle \r\n line endings
+        let data = b"{\"test\":true}\r\n";
         let transport = MemoryTransport::new(data.to_vec());
         let mut framer = MessageFramer::new(transport);
 

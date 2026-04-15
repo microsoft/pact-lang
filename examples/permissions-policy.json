@@ -13,7 +13,7 @@
       "id": "forbid-hacker-db-access",
       "description": "The hacker agent is forbidden from accessing data.db",
       "effect": "forbid",
-      "principal": { "type": "node_type", "node_type": "hacker" },
+      "principal": { "type": "role", "name": "hacker" },
       "action": { "type": "any" },
       "resource": { "type": "any" },
       "conditions": [
