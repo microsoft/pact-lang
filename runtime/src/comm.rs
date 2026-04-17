@@ -47,6 +47,7 @@ impl UserComm for StdinComm {
     fn send(&self, _agent_id: &str, event: RuntimeEvent) {
         match &event {
             RuntimeEvent::UserPrompt(msg) => eprint!("{msg}\n> "),
+            RuntimeEvent::Say(msg) => println!("{msg}"),
             RuntimeEvent::ToolExecuting(desc) => eprintln!("[tool] {desc}"),
             RuntimeEvent::ToolComplete(val) => eprintln!("[done] {val}"),
             RuntimeEvent::Error(err) => eprintln!("[error] {err}"),

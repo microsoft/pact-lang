@@ -17,7 +17,7 @@
 @retries 3
 
 workflow team_task() -> String {
-    let task = user "Describe the task for the team"
+    let task = ask "Describe the task for the team"
 
     // LLM picks role names — these don't exist until runtime
     let researcher: String = tool "Return a single-word role name for someone who researches information for: `task`"
@@ -32,11 +32,11 @@ workflow team_task() -> String {
 
     // Researcher role: can research but not write/publish/delete
     let research: String = tool "Search the web for information about: `task`" as researcher
-    user "`researcher` found: `research`"
+    say "`researcher` found: `research`"
 
     // Writer role: can write but not query databases
     let draft: String = tool "Write a summary based on: `research`" as writer
-    user "`writer` wrote: `draft`"
+    say "`writer` wrote: `draft`"
 
     draft
 }

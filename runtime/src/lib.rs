@@ -306,8 +306,8 @@ impl<C: UserComm> Interpreter<C> {
             }
 
             // --- Prompts ---
-            Expr::User(prompt) => {
-                self.emit_expr_started(prompt, "user");
+            Expr::Ask(prompt) => {
+                self.emit_expr_started(prompt, "ask");
                 let msg = self.eval_prompt(prompt).await?;
                 self.emit(RuntimeEvent::UserPrompt(msg.clone()));
                 let input = self.ctx.comm.recv().await
@@ -315,6 +315,12 @@ impl<C: UserComm> Interpreter<C> {
                 let val = JsonValue::String(input.clone());
                 self.emit(RuntimeEvent::UserInput(Value::new(val.clone())));
                 Ok(val)
+            }
+            Expr::Say(prompt) => {
+                self.emit_expr_started(prompt, "say");
+                let msg = self.eval_prompt(prompt).await?;
+                self.emit(RuntimeEvent::Say(msg));
+                Ok(JsonValue::Null)
             }
             Expr::Tool { prompt, principal } => {
                 self.emit_expr_started(prompt, "tool");

@@ -227,7 +227,8 @@ fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
         Rule::enforce_expr => build_enforce_expr(inner),
         Rule::eval_expr => build_eval_expr(inner),
         Rule::js_expr => build_js_expr(inner),
-        Rule::user_expr => build_user_expr(inner),
+        Rule::ask_expr => build_ask_expr(inner),
+        Rule::say_expr => build_say_expr(inner),
         Rule::tool_expr => build_tool_expr(inner),
         Rule::agent_expr => build_agent_expr(inner),
         Rule::paren_expr => build_expr(first_inner(inner)?),
@@ -337,10 +338,16 @@ fn build_js_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     Ok(Expr::Js(JsExpr { code, span }))
 }
 
-fn build_user_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
+fn build_ask_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let str_pair = first_inner(pair)?;
     let prompt = Prompt::Lit(build_string(str_pair)?);
-    Ok(Expr::User(prompt))
+    Ok(Expr::Ask(prompt))
+}
+
+fn build_say_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
+    let str_pair = first_inner(pair)?;
+    let prompt = Prompt::Lit(build_string(str_pair)?);
+    Ok(Expr::Say(prompt))
 }
 
 fn build_tool_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
@@ -499,8 +506,8 @@ mod tests {
     fn parse_hello_world() {
         let src = r#"
 workflow hello() -> String {
-    let name = user "What is your name?"
-    user "Hello {name}!"
+    let name = ask "What is your name?"
+    ask "Hello {name}!"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -520,7 +527,7 @@ workflow hello() -> String {
 type Person = Schema
 
 workflow greet(p: Person) -> String {
-    user "Hello"
+    ask "Hello"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -537,7 +544,7 @@ workflow greet(p: Person) -> String {
 @policy "policies.json"
 
 workflow demo() -> String {
-    user "hi"
+    ask "hi"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -695,9 +702,9 @@ workflow demo() -> String {
         x = tool "check"
     }
     if (x == false) {
-        user "done"
+        ask "done"
     } else {
-        user "not done"
+        ask "not done"
     }
 }
 "#;
@@ -711,7 +718,7 @@ workflow demo() -> String {
 workflow demo() -> String {
     let items = js [1, 2, 3]
     for item in items {
-        user "Item: `item`"
+        ask "Item: `item`"
     }
 }
 "#;
@@ -727,7 +734,7 @@ workflow demo() -> String {
     fn parse_string_escapes() {
         let src = r#"
 workflow esc() -> String {
-    user "line1\nline2\\end\"done"
+    ask "line1\nline2\\end\"done"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -736,13 +743,13 @@ workflow esc() -> String {
             _ => panic!("Expected workflow"),
         };
         match &wf.body {
-            Expr::User(Prompt::Lit(lit)) => {
+            Expr::Ask(Prompt::Lit(lit)) => {
                 assert!(lit.value.contains('\n'), "should contain literal newline");
                 assert!(lit.value.contains('\\'), "should contain literal backslash");
                 assert!(lit.value.contains('"'), "should contain literal quote");
                 assert_eq!(lit.value, "line1\nline2\\end\"done");
             }
-            other => panic!("Expected User prompt, got: {other:?}"),
+            other => panic!("Expected Ask prompt, got: {other:?}"),
         }
     }
 
@@ -826,7 +833,7 @@ workflow sizes() -> Size {
         let src = r#"
 workflow noelse() -> String {
     if (true) {
-        user "yes"
+        ask "yes"
     }
 }
 "#;
@@ -853,12 +860,12 @@ workflow noelse() -> String {
 workflow nested_if() -> String {
     if (true) {
         if (false) {
-            user "inner"
+            ask "inner"
         } else {
-            user "inner else"
+            ask "inner else"
         }
     } else {
-        user "outer else"
+        ask "outer else"
     }
 }
 "#;
@@ -972,7 +979,7 @@ workflow semi() -> Size {
 // This is a top-level comment
 workflow commented() -> String {
     // This is a body comment
-    user "hello"
+    ask "hello"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -983,8 +990,8 @@ workflow commented() -> String {
         };
         assert_eq!(wf.name.name, "commented");
         match &wf.body {
-            Expr::User(Prompt::Lit(s)) => assert_eq!(s.value, "hello"),
-            other => panic!("Expected User, got: {other:?}"),
+            Expr::Ask(Prompt::Lit(s)) => assert_eq!(s.value, "hello"),
+            other => panic!("Expected Ask, got: {other:?}"),
         }
     }
 
@@ -1031,7 +1038,7 @@ workflow inlined() -> Size {
     fn parse_multiple_workflows() {
         let src = r#"
 workflow first() -> String {
-    user "I am first"
+    ask "I am first"
 }
 
 workflow second() -> Size {
@@ -1039,7 +1046,7 @@ workflow second() -> Size {
 }
 
 workflow third(x: Bool) -> String {
-    if (x) { user "yes" } else { user "no" }
+    if (x) { ask "yes" } else { ask "no" }
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -1061,7 +1068,7 @@ workflow third(x: Bool) -> String {
 type Config = Schema
 
 workflow run(cfg: Config) -> String {
-    user "config mode"
+    ask "config mode"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -1120,7 +1127,7 @@ workflow delegate() -> String {
 workflow greet() -> String {
     let name = "Alice"
     let age = 30
-    user "Hello `name`, you are `age`"
+    ask "Hello `name`, you are `age`"
 }
 "#;
         let program = parse_program(src).unwrap();
@@ -1136,11 +1143,11 @@ workflow greet() -> String {
             other => panic!("Expected Seq, got: {other:?}"),
         };
         match user_expr {
-            Expr::User(Prompt::Lit(s)) => {
+            Expr::Ask(Prompt::Lit(s)) => {
                 assert!(s.value.contains("`name`"));
                 assert!(s.value.contains("`age`"));
             }
-            other => panic!("Expected User prompt, got: {other:?}"),
+            other => panic!("Expected Ask prompt, got: {other:?}"),
         }
     }
 

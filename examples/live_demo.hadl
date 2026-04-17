@@ -1,14 +1,14 @@
 workflow live_demo() -> String {
-    let topic = user "What should we demo today?"
+    let topic = ask "What should we demo today?"
     let outline: String = tool "Create a demo outline for: `topic`"
-    user "Here's the plan:\n`outline`"
+    say "Here's the plan:\n`outline`"
 
     var step = 1
     var done: Bool = false
     while (done != true) {
         let action: String = tool "What should we do for step `step` of the demo?"
         let result: String = tool "Execute demo step: `action`"
-        user "Step `step` result: `result`"
+        say "Step `step` result: `result`"
         step = js step + 1
         done = tool "Are we done with the demo? Answer true or false"
     }

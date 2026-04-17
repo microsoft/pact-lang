@@ -173,7 +173,7 @@ fn seq_returns_last() {
 
 #[test]
 fn user_prompt_infers_string() {
-    ok(r#"workflow f() -> String { user "name?" }"#);
+    ok(r#"workflow f() -> String { ask "name?" }"#);
 }
 
 #[test]
@@ -237,12 +237,12 @@ fn tool_assign_to_typed_var() {
 }
 
 #[test]
-fn err_user_is_not_oracle() {
-    // user always returns String — cannot be checked against non-String.
+fn err_ask_is_not_oracle() {
+    // ask always returns String — cannot be checked against non-String.
     err(
         r#"
             workflow f() -> Size {
-                let x: Size = user "give me a number"
+                let x: Size = ask "give me a number"
                 x
             }
         "#,

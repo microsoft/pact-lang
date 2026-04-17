@@ -120,10 +120,10 @@ async fn eval_comparisons() {
 }
 
 #[tokio::test]
-async fn eval_user_prompt() {
+async fn eval_ask_prompt() {
     let prog = parse_program(r#"
         workflow f() -> String {
-            user "What is your name?"
+            ask "What is your name?"
         }
     "#);
     let mut interp = Interpreter::new(make_ctx(vec!["Alice".into()]), None);
@@ -205,7 +205,7 @@ async fn events_emitted_during_run() {
     };
     let prog = parse_program("
         workflow greet() -> String {
-            let name = user \"your name?\"
+            let name = ask \"your name?\"
             tool \"greet `name`\"
         }
     ");
@@ -223,6 +223,57 @@ async fn events_emitted_during_run() {
 }
 
 // --- Policy enforcement ---
+
+#[tokio::test]
+async fn eval_say_prints_message() {
+    let prog = parse_program(r#"
+        workflow f() -> () {
+            say "hello world"
+        }
+    "#);
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    assert_eq!(result, JsonValue::Null);
+}
+
+#[tokio::test]
+async fn say_does_not_block_on_input() {
+    // say with empty inputs should not fail — it never reads.
+    let prog = parse_program(r#"
+        workflow f() -> () {
+            say "one"
+            say "two"
+        }
+    "#);
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    interp.run(&prog, &HashMap::new()).await.unwrap();
+}
+
+#[tokio::test]
+async fn say_emits_say_event_with_interpolation() {
+    let comm = Arc::new(MockCommCollector {
+        events: std::sync::Mutex::new(Vec::new()),
+        inputs: vec!["Alice".into()],
+    });
+    let ctx = InterpreterContext {
+        comm: comm.clone(),
+        copilot_client: None,
+    };
+    let prog = parse_program(r#"
+        workflow f() -> () {
+            let name = ask "name?"
+            say "Hello, `name`"
+        }
+    "#);
+    let mut interp = Interpreter::new(ctx, None);
+    interp.run(&prog, &HashMap::new()).await.unwrap();
+
+    let events = comm.events.lock().unwrap();
+    assert!(
+        events.iter().any(|e| matches!(e, RuntimeEvent::Say(m) if m == "Hello, Alice")),
+        "expected RuntimeEvent::Say(\"Hello, Alice\"); got {events:?}"
+    );
+}
 
 #[tokio::test]
 async fn no_policy_allows_tool() {

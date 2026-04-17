@@ -21,6 +21,8 @@ pub enum RuntimeEvent {
     UserPrompt(String),
     /// User provided input.
     UserInput(Value),
+    /// Program output to the user (non-blocking print).
+    Say(String),
     /// Tool is being executed.
     ToolExecuting(String),
     /// Tool execution completed.

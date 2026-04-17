@@ -6,7 +6,7 @@ mod string_tests {
     fn test_escape_sequences() {
         let src = r#"
 workflow test() -> String {
-    user "Line 1\nLine 2"
+    ask "Line 1\nLine 2"
 }
 "#;
         match parse_program(src) {
@@ -19,7 +19,7 @@ workflow test() -> String {
     fn test_quote_escape() {
         let src = r#"
 workflow test() -> String {
-    user "He said \"hello\""
+    ask "He said \"hello\""
 }
 "#;
         match parse_program(src) {
@@ -34,7 +34,7 @@ workflow test() -> String {
 // Top level comment
 workflow test() -> String {
     // Another comment
-    user "test" // inline comment
+    ask "test" // inline comment
 }
 "#;
         match parse_program(src) {

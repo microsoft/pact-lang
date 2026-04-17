@@ -51,9 +51,9 @@ Programs are standalone `.hadl` files with `workflow` declarations:
 
 ```hadl
 workflow hello() -> String {
-    let name = user "What is your name?"
-    let greeting: String = tool "Generate a greeting for {name}"
-    user "Here you go: {greeting}"
+    let name = ask "What is your name?"
+    let greeting: String = tool "Generate a greeting for `name`"
+    say "Here you go: `greeting`"
 }
 ```
 

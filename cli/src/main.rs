@@ -192,6 +192,7 @@ fn write_event_log(path: &std::path::Path, events: &[RuntimeEvent]) -> Result<()
         RuntimeEvent::ExprEvaluating(desc) => serde_json::json!({"type": "eval", "description": desc}),
         RuntimeEvent::UserPrompt(prompt) => serde_json::json!({"type": "prompt", "message": prompt}),
         RuntimeEvent::UserInput(val) => serde_json::json!({"type": "input", "value": val.inner()}),
+        RuntimeEvent::Say(msg) => serde_json::json!({"type": "say", "message": msg}),
         RuntimeEvent::ToolExecuting(desc) => serde_json::json!({"type": "tool_start", "description": desc}),
         RuntimeEvent::ToolComplete(val) => serde_json::json!({"type": "tool_done", "value": val.inner()}),
         RuntimeEvent::ReasoningDelta(delta) => serde_json::json!({"type": "reasoning_delta", "content": delta}),

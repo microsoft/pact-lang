@@ -241,11 +241,16 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
         }
 
         // --- Prompts ---
-        // User and agent always return String.
+        // Ask and agent always return String.
+        // Say returns Unit (print-like, non-blocking).
         // Tool is an oracle — it requires a type annotation.
-        Expr::User(prompt) | Expr::Agent { prompt, .. } => {
+        Expr::Ask(prompt) | Expr::Agent { prompt, .. } => {
             let _ = prompt; // prompts are plain strings now
             Ok(Type::String)
+        }
+        Expr::Say(prompt) => {
+            let _ = prompt;
+            Ok(Type::Unit)
         }
         Expr::Tool { prompt, .. } => {
             Err(TypeError::ToolRequiresAnnotation {

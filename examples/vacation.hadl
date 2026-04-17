@@ -6,7 +6,7 @@
 // Run: hadl examples/vacation.hadl --copilot
 
 workflow plan_vacation() -> String {
-    let budget_str = user "What is your total vacation budget (in dollars)?"
+    let budget_str = ask "What is your total vacation budget (in dollars)?"
     var remaining: Size = js parseInt(budget_str)
 
     let destination: String = tool "Suggest a vacation destination for a budget of $`budget_str`"
@@ -20,5 +20,5 @@ workflow plan_vacation() -> String {
     let activities_cost: Size = tool "Estimate cost of 3 activities in `destination` as a number"
     remaining = js remaining - activities_cost
 
-    user "Trip to `destination`:\n  Flight: $`flight_cost`\n  Hotel (7 nights): $`hotel_cost`\n  Activities: $`activities_cost`\n  Remaining budget: $`remaining`"
+    say "Trip to `destination`:\n  Flight: $`flight_cost`\n  Hotel (7 nights): $`hotel_cost`\n  Activities: $`activities_cost`\n  Remaining budget: $`remaining`"
 }

@@ -68,7 +68,7 @@ fn roundtrip(filename: &str) {
 fn print_workflow_json_format() {
     let source = r#"
 workflow greet(name: String) -> String {
-    user "Hello {name}"
+    ask "Hello {name}"
 }
 "#;
     let program = parse_program(source).unwrap();

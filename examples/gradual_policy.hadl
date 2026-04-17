@@ -26,14 +26,14 @@ workflow secure_data_query() -> String {
     enforce restrictions
 
     // Step 3: Now ask the user for their role (principal)
-    let role = user "What is your role? (analyst / auditor / admin)"
+    let role = ask "What is your role? (analyst / auditor / admin)"
 
     // Step 4: Access files — checked against the active policy
     let usage: String = tool "Read the contents of usage.txt" as role
-    user "Usage data: `usage`"
+    say "Usage data: `usage`"
 
     let salaries: String = tool "Read the contents of salaries.txt" as role
-    user "Salary data: `salaries`"
+    say "Salary data: `salaries`"
 
     "done"
 }

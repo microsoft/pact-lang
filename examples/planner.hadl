@@ -2,15 +2,15 @@ type Subtask = Schema
 type PlanResult = Schema
 
 workflow planner() -> String {
-    let goal = user "What is the goal?"
+    let goal = ask "What is the goal?"
     let plan: PlanResult = tool "Create a plan with subtasks for: `goal`" as "planner"
-    user "Plan: `plan.summary`"
+    say "Plan: `plan.summary`"
 
     var remaining: Schema = js plan.subtasks
     while (remaining != js { [] }) {
         let current: Subtask = tool "Pick the next undone subtask from: `remaining`"
         let result: String = tool "Implement: `current.title`" as "implementer"
-        user "Completed `current.title`: `result`"
+        say "Completed `current.title`: `result`"
         remaining = tool "Remove completed subtask from: `remaining`"
     }
     tool "Summarize all completed work" as "summarizer"

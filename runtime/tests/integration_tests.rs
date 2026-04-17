@@ -253,7 +253,7 @@ async fn e2e_user_prompt() {
     let val = run_ok(
         r#"
         workflow f() -> String {
-            user "What is your name?"
+            ask "What is your name?"
         }
         "#,
         vec!["Alice".into()],
@@ -268,8 +268,8 @@ async fn e2e_user_prompt_multiple() {
     let val = run_ok(
         r#"
         workflow f() -> String {
-            let first = user "First?"
-            let second = user "Second?"
+            let first = ask "First?"
+            let second = ask "Second?"
             second
         }
         "#,
@@ -618,7 +618,7 @@ async fn e2e_multi_step_workflow() {
     let val = run_ok(
         "
         workflow f() -> String {
-            let name = user \"Name?\"
+            let name = ask \"Name?\"
             let greeting: String = tool \"Greet `name`\"
             greeting
         }
@@ -852,7 +852,7 @@ async fn e2e_schema_in_for_loop_iteration() {
 "workflow f() -> Size {
     let items: Schema = js [1, 2]
     for item in items {
-        user \"got item\"
+        ask \"got item\"
     }
     0
 }
@@ -1027,7 +1027,7 @@ async fn schema_corner_for_loop_over_schema_array() {
     let s: Schema = js { ({\"type\":\"array\",\"items\":{\"type\":\"integer\"}}) }
     let nums: s = js [1, 2, 3]
     for n in nums {
-        user \"got item\"
+        ask \"got item\"
     }
     nums
 }
@@ -1042,7 +1042,7 @@ async fn interp_js_backtick() {
     let result = run_ok(
 "workflow f() -> String {
     let x: Size = js 10
-    user \"Result: `x * 2`\"
+    ask \"Result: `x * 2`\"
 }
 ", vec!["ok".to_string()]).await;
     assert_eq!(result, JsonValue::String("ok".into()));

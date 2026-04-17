@@ -20,7 +20,7 @@ type Person = { name: String, age: Size }   // stored as Schema + JS constructor
 
 workflow greet(name: String) -> String {
     let greeting: String = tool "Generate a greeting for `name`"
-    user "Here you go: `greeting`"
+    say "Here you go: `greeting`"
 }
 ```
 
@@ -28,12 +28,13 @@ Primitives: `String`, `Size`, `Bool`, `Schema`. Composites: `(A -> B)` arrow typ
 
 ### Prompts
 
-Three ways to interact with users and LLMs:
+Four ways to interact with users and LLMs:
 
 ```hadl
-let name = user "What is your name?"                     // Human input
-let result: String = tool "Summarize: {text}"            // LLM tool call
-let analysis: String = tool "Classify: {data}" as "analyst"  // Named principal
+let name = ask "What is your name?"                      // Human input
+say "Hello, `name`!"                                     // Output to user (non-blocking)
+let result: String = tool "Summarize: `text`"            // LLM tool call
+let analysis: String = tool "Classify: `data`" as "analyst"  // Named principal
 ```
 
 ### Control Flow
@@ -41,7 +42,7 @@ let analysis: String = tool "Classify: {data}" as "analyst"  // Named principal
 ```hadl
 if (x == "yes") { tool "proceed" } else { tool "cancel" }
 while (active) { active = tool "check status" }
-for item in items { user "Processing {item}" }
+for item in items { say "Processing `item`" }
 ```
 
 ### JavaScript Interop
@@ -62,9 +63,9 @@ let result: Size = js {                  // Multi-line JS block
 `` `expr` `` inside strings evaluates JavaScript expressions via boa_engine:
 
 ```hadl
-user "Hello `person.name`, age `person.age`"
-user "Item: `items[0]`"
-user "Total: `price * quantity`"
+say "Hello `person.name`, age `person.age`"
+say "Item: `items[0]`"
+say "Total: `price * quantity`"
 ```
 
 ### Gradual Schema Typing
@@ -76,7 +77,7 @@ Schemas generated at runtime become concrete types. The interpreter re-typecheck
 
 let schema: Schema = tool "Generate a user schema with name and email"
 let person: schema = tool "Generate a user named Alice"
-user "Name: `person.name`"   // JS field access, validated against generated schema
+say "Name: `person.name`"   // JS field access, validated against generated schema
 ```
 
 ### First-Class Workflows

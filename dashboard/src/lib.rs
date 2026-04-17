@@ -110,6 +110,9 @@ impl DashboardState {
                 self.prompt = None;
                 self.reasoning = format!("→ {val}");
             }
+            RuntimeEvent::Say(msg) => {
+                self.reasoning = msg;
+            }
             RuntimeEvent::ToolExecuting(desc) => {
                 self.current_tool = Some(desc.clone());
                 self.reasoning = format!("Calling tool...\n\n{desc}");

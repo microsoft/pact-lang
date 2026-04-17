@@ -149,8 +149,10 @@ pub enum Expr {
     If { cond: Box<Expr>, then_body: Box<Expr>, else_body: Option<Box<Expr>> },
 
     // --- Prompts ---
-    /// `user "prompt"`
-    User(Prompt),
+    /// `ask "prompt"` — prompt user, read input, returns String
+    Ask(Prompt),
+    /// `say "message"` — print message to user, returns Unit
+    Say(Prompt),
     /// `tool "description" [as "name" | as var]`
     Tool { prompt: Prompt, principal: Option<PrincipalRef> },
     /// `agent "instruction" [as "name" | as var]`

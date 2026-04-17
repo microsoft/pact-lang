@@ -36,7 +36,7 @@ cmp_op = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
 
 expr_atom = {
     let_expr | var_expr | for_expr | while_expr | if_expr
-  | enforce_expr | eval_expr | js_expr | user_expr | tool_expr | agent_expr
+  | enforce_expr | eval_expr | js_expr | ask_expr | say_expr | tool_expr | agent_expr
   | paren_expr | string_lit | size_lit | bool_lit | assign_or_var
 }
 
@@ -51,7 +51,8 @@ while_expr = { "while" ~ "(" ~ expr ~ ")" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE*
 if_expr    = { "if" ~ "(" ~ expr ~ ")" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" ~ else_branch? }
 else_branch = { "else" ~ "{" ~ NEWLINE* ~ expr_seq ~ NEWLINE* ~ "}" }
 
-user_expr  = { "user" ~ string_lit }
+ask_expr   = { "ask" ~ string_lit }
+say_expr   = { "say" ~ string_lit }
 tool_expr  = { "tool" ~ string_lit ~ as_clause? }
 agent_expr = { "agent" ~ string_lit ~ as_clause? }
 as_clause  = { "as" ~ (string_lit | ident) }
@@ -75,7 +76,7 @@ bool_lit = { "true" | "false" }
 ident = @{ !reserved ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 reserved = {
     ("workflow" | "type" | "let" | "var" | "for" | "in" | "while" | "if" | "else"
-    | "enforce" | "user" | "tool" | "agent" | "js" | "eval" | "as" | "true" | "false"
+    | "enforce" | "ask" | "say" | "tool" | "agent" | "js" | "eval" | "as" | "true" | "false"
     | "String" | "Size" | "Bool" | "Schema" | "Policy")
     ~ !(ASCII_ALPHANUMERIC | "_")
 }

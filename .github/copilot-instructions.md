@@ -86,7 +86,8 @@ InterpreterContext {
 ```
 
 The `Interpreter` evaluates expressions recursively:
-- **`user "prompt"`** → calls `InputProvider::prompt()`, emits `UserPrompt`/`UserInput` events
+- **`ask "prompt"`** → calls `UserComm::recv()`, emits `UserPrompt`/`UserInput` events, returns `String`
+- **`say "message"`** → emits `RuntimeEvent::Say(message)`, returns `()` (non-blocking)
 - **`tool "prompt"`** → calls `CopilotClient::tool_call()`, emits `ToolExecuting`/`ToolComplete` events
 - **`agent "prompt"`** → calls `CopilotClient::agent_call()`
 - Before tool/agent calls, `check_policy()` validates against Cedar policies if configured
@@ -122,7 +123,7 @@ The `Interpreter` evaluates expressions recursively:
 ### Bidirectional Type Checking (syntax::check module)
 
 - **Two modes**: `infer(env, expr) → Type` (synthesis) and `check(env, expr, expected)` (checking with subsumption)
-- **Tool oracle**: `tool` prompts can return any type when checked (`let x: [Task] = tool "..."`). `user`/`agent` always return `String`
+- **Tool oracle**: `tool` prompts can return any type when checked (`let x: [Task] = tool "..."`). `ask`/`agent` always return `String`. `say` returns `()`.
 - **Tool requires annotation**: `let x = tool "..."` is a type error — tool bindings must have a type annotation (e.g., `let x: String = tool "..."`)
 - **Gradual schema typing**: `let schema: Schema = tool "..."` produces a schema; `let x: schema = tool "..."` type-checks `x` against the generated schema at runtime
 - **Bidirectional conditions**: `if (tool "done?") { }` checks tool against `Bool`
