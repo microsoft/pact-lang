@@ -18,6 +18,7 @@ pub mod helpers;
 pub mod provenance;
 pub mod interpolation;
 mod js;
+use js::f64_to_json_number;
 
 #[cfg(test)]
 mod tests;
@@ -153,7 +154,7 @@ impl<C: UserComm> Interpreter<C> {
         match expr {
             // --- Literals ---
             Expr::StringLit(lit) => Ok(JsonValue::String(lit.value.clone())),
-            Expr::SizeLit { value, .. } => Ok(JsonValue::Number((*value).into())),
+            Expr::NumberLit { value, .. } => Ok(f64_to_json_number(*value)),
             Expr::BoolLit { value, .. } => Ok(JsonValue::Bool(*value)),
 
             // --- Variable lookup ---

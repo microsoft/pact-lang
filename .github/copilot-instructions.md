@@ -144,9 +144,9 @@ The `Interpreter` evaluates expressions recursively:
 - JS errors are wrapped in `InterpreterError::JsError`
 
 ```hadl
-let x: Size = js 2 + 3
+let x: Number = js 2 + 3
 let greeting: String = js "Hello, " + name + "!"
-let result: Size = js {
+let result: Number = js {
     let sum = x + y;
     sum * 2
 }

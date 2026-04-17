@@ -40,11 +40,61 @@ async fn eval_string_lit() {
 }
 
 #[tokio::test]
-async fn eval_size_lit() {
-    let prog = parse_program(r#"workflow f() -> Size { 42 }"#);
+async fn eval_number_lit() {
+    let prog = parse_program(r#"workflow f() -> Number { 42 }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await.unwrap();
     assert_eq!(result, JsonValue::Number(42.into()));
+}
+
+#[tokio::test]
+async fn eval_negative_number_lit() {
+    let prog = parse_program(r#"workflow f() -> Number { -7 }"#);
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    assert_eq!(result, JsonValue::Number((-7i64).into()));
+}
+
+#[tokio::test]
+async fn eval_fractional_number_lit() {
+    let prog = parse_program(r#"workflow f() -> Number { 3.14 }"#);
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    assert_eq!(result.as_f64(), Some(3.14));
+}
+
+#[tokio::test]
+async fn eval_exponent_number_lit() {
+    let prog = parse_program(r#"workflow f() -> Number { 2.5e3 }"#);
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    // 2.5e3 = 2500 — integer-valued, stored as integer.
+    assert_eq!(result, JsonValue::Number(2500i64.into()));
+}
+
+#[tokio::test]
+async fn eval_leading_dot_number_lit() {
+    let prog = parse_program(r#"workflow f() -> Number { .5 }"#);
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    assert_eq!(result.as_f64(), Some(0.5));
+}
+
+#[tokio::test]
+async fn eval_js_fractional_result() {
+    // JS produces a truly fractional number; stored as f64 in JSON.
+    let prog = parse_program("workflow f() -> Number {\n  js 1 / 4\n}");
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    assert_eq!(result.as_f64(), Some(0.25));
+}
+
+#[tokio::test]
+async fn eval_js_negative_result() {
+    let prog = parse_program("workflow f() -> Number {\n  js -2 * 3\n}");
+    let mut interp = Interpreter::new(make_ctx(vec![]), None);
+    let result = interp.run(&prog, &HashMap::new()).await.unwrap();
+    assert_eq!(result, JsonValue::Number((-6i64).into()));
 }
 
 #[tokio::test]
@@ -97,7 +147,7 @@ async fn eval_if_else() {
 #[tokio::test]
 async fn eval_while() {
     let prog = parse_program(r#"
-        workflow f() -> Size {
+        workflow f() -> Number {
             var i = 0
             while (i < 3) {
                 i = 3
@@ -134,7 +184,7 @@ async fn eval_ask_prompt() {
 #[tokio::test]
 async fn eval_seq() {
     let prog = parse_program(r#"
-        workflow f() -> Size {
+        workflow f() -> Number {
             "ignored"
             42
         }
@@ -352,9 +402,9 @@ async fn no_workflow_error() {
 #[tokio::test]
 async fn js_vars_persist() {
     let prog = parse_program(r#"
-workflow f() -> Size {
-    let x: Size = js 10
-    let y: Size = js x + 5
+workflow f() -> Number {
+    let x: Number = js 10
+    let y: Number = js x + 5
     y
 }
 "#);
@@ -368,7 +418,7 @@ workflow f() -> Size {
 
 #[tokio::test]
 async fn js_nan_error() {
-    let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 0/0 ; x }"#);
+    let prog = parse_program(r#"workflow f() -> Number { let x: Number = js 0/0 ; x }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(result.is_err());
@@ -379,7 +429,7 @@ async fn js_nan_error() {
 
 #[tokio::test]
 async fn js_infinity_error() {
-    let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 1/0 ; x }"#);
+    let prog = parse_program(r#"workflow f() -> Number { let x: Number = js 1/0 ; x }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(result.is_err());
@@ -390,7 +440,7 @@ async fn js_infinity_error() {
 
 #[tokio::test]
 async fn js_negative_infinity_error() {
-    let prog = parse_program(r#"workflow f() -> Size { let x: Size = js -1/0 ; x }"#);
+    let prog = parse_program(r#"workflow f() -> Number { let x: Number = js -1/0 ; x }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(result.is_err());
@@ -423,7 +473,7 @@ async fn js_symbol_error() {
 
 #[tokio::test]
 async fn js_syntax_error_includes_code() {
-    let prog = parse_program(r#"workflow f() -> Size { let x: Size = js @@@ ; x }"#);
+    let prog = parse_program(r#"workflow f() -> Number { let x: Number = js @@@ ; x }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(result.is_err());
@@ -435,7 +485,7 @@ async fn js_syntax_error_includes_code() {
 
 #[tokio::test]
 async fn js_valid_number_ok() {
-    let prog = parse_program(r#"workflow f() -> Size { let x: Size = js 2 + 3 ; x }"#);
+    let prog = parse_program(r#"workflow f() -> Number { let x: Number = js 2 + 3 ; x }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await.unwrap();
     // JS numbers may be returned as integer or float representation
@@ -445,9 +495,9 @@ async fn js_valid_number_ok() {
 #[tokio::test]
 async fn js_writeback_mutable() {
     let prog = parse_program(r#"
-        workflow f() -> Size {
-            var x: Size = 5
-            let _: Size = js x = 10
+        workflow f() -> Number {
+            var x: Number = 5
+            let _: Number = js x = 10
             x
         }
     "#);
@@ -459,9 +509,9 @@ async fn js_writeback_mutable() {
 #[tokio::test]
 async fn js_writeback_immutable_unchanged() {
     let prog = parse_program(r#"
-        workflow f() -> Size {
-            let x: Size = 5
-            let _: Size = js x = 99
+        workflow f() -> Number {
+            let x: Number = 5
+            let _: Number = js x = 99
             x
         }
     "#);

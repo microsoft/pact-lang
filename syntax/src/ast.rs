@@ -108,8 +108,8 @@ pub enum Type {
     Unit,
     /// `String`
     String,
-    /// `Size` (non-negative integer)
-    Size,
+    /// `Number` — JS-like: signed, may be fractional (stored as f64).
+    Number,
     /// `Bool`
     Bool,
     /// `Schema` (JSON Schema value)
@@ -131,8 +131,8 @@ pub enum Expr {
     // --- Literals ---
     /// `"hello"`
     StringLit(LitStr),
-    /// `42`
-    SizeLit { value: u64, span: Span },
+    /// `42`, `-3`, `3.14`, `-2.5e10` — JS-like number literal.
+    NumberLit { value: f64, span: Span },
     /// `true` / `false`
     BoolLit { value: bool, span: Span },
 
@@ -223,7 +223,7 @@ impl fmt::Display for Type {
         match self {
             Type::Unit => write!(f, "()"),
             Type::String => write!(f, "String"),
-            Type::Size => write!(f, "Size"),
+            Type::Number => write!(f, "Number"),
             Type::Bool => write!(f, "Bool"),
             Type::Schema => write!(f, "Schema"),
             Type::Policy => write!(f, "Policy"),

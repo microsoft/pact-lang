@@ -29,7 +29,7 @@ workflow multiline() -> String {
     fn test_js_inline_with_newline() {
         // Inline js (without braces) still stops at NEWLINE
         let src = r#"
-workflow js_multiline() -> Size {
+workflow js_multiline() -> Number {
     let x = js 2 +
     3
     x

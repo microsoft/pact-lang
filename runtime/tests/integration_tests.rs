@@ -91,8 +91,8 @@ async fn e2e_string_lit() {
 }
 
 #[tokio::test]
-async fn e2e_size_lit() {
-    let val = run_ok(r#"workflow f() -> Size { 42 }"#, vec![]).await;
+async fn e2e_number_lit() {
+    let val = run_ok(r#"workflow f() -> Number { 42 }"#, vec![]).await;
     assert_eq!(val, JsonValue::Number(42.into()));
 }
 
@@ -131,8 +131,8 @@ async fn e2e_let_binding() {
 async fn e2e_var_and_assign() {
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            var x: Size = 1
+        workflow f() -> Number {
+            var x: Number = 1
             x = 2
             x
         }
@@ -195,8 +195,8 @@ async fn e2e_if_no_else() {
     // if-without-else used for side effects; returns null when condition is false.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            var x: Size = 10
+        workflow f() -> Number {
+            var x: Number = 10
             if (false) { x = 99 }
             x
         }
@@ -212,8 +212,8 @@ async fn e2e_if_no_else_true() {
     // When the if-branch fires, the side-effect should take place.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            var x: Size = 10
+        workflow f() -> Number {
+            var x: Number = 10
             if (true) { x = 42 }
             x
         }
@@ -230,8 +230,8 @@ async fn e2e_while_loop() {
     // While returns null but we read `i` afterwards.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            var i: Size = 0
+        workflow f() -> Number {
+            var i: Number = 0
             while (i < 3) {
                 i = js i + 1
             }
@@ -287,8 +287,8 @@ async fn e2e_user_prompt_multiple() {
 async fn e2e_js_expression() {
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            let x: Size = js 2 + 3
+        workflow f() -> Number {
+            let x: Number = js 2 + 3
             x
         }
         "#,
@@ -302,9 +302,9 @@ async fn e2e_js_expression() {
 async fn e2e_js_with_hadl_vars() {
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            let x: Size = 10
-            let y: Size = js x + 5
+        workflow f() -> Number {
+            let x: Number = 10
+            let y: Number = js x + 5
             y
         }
         "#,
@@ -319,9 +319,9 @@ async fn e2e_js_persistence() {
     // JS context persists across expressions: a var defined in one is visible in the next.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            let a: Size = js { var counter = 0; counter }
-            let b: Size = js { counter += 1; counter }
+        workflow f() -> Number {
+            let a: Number = js { var counter = 0; counter }
+            let b: Number = js { counter += 1; counter }
             b
         }
         "#,
@@ -352,9 +352,9 @@ async fn e2e_js_writeback_mutable() {
     // When JS modifies a mutable HADL variable, the change propagates back.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            var x: Size = 5
-            let _: Size = js x = 42
+        workflow f() -> Number {
+            var x: Number = 5
+            let _: Number = js x = 42
             x
         }
         "#,
@@ -369,9 +369,9 @@ async fn e2e_js_writeback_immutable_unchanged() {
     // JS reassigning an immutable HADL variable does NOT propagate back.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
-            let x: Size = 5
-            let _: Size = js x = 99
+        workflow f() -> Number {
+            let x: Number = 5
+            let _: Number = js x = 99
             x
         }
         "#,
@@ -387,7 +387,7 @@ async fn e2e_js_writeback_immutable_unchanged() {
 
 #[tokio::test]
 async fn e2e_type_error_detected() {
-    // Workflow declares -> String but body evaluates to Size.
+    // Workflow declares -> String but body evaluates to Number.
     let err = run_err(r#"workflow f() -> String { 42 }"#, vec![]).await;
     // The typecheck error should mention a type mismatch.
     assert!(
@@ -529,7 +529,7 @@ async fn e2e_seq_returns_last() {
     // Seq evaluates all expressions but returns only the last value.
     let val = run_ok(
         r#"
-        workflow f() -> Size {
+        workflow f() -> Number {
             "ignored"
             true
             42
@@ -666,7 +666,7 @@ async fn e2e_assign_to_immutable_runtime_error() {
 #[tokio::test]
 async fn e2e_js_nan_error() {
     let err = run_err(
-        r#"workflow f() -> Size { let x: Size = js 0/0 ; x }"#,
+        r#"workflow f() -> Number { let x: Number = js 0/0 ; x }"#,
         vec![],
     )
     .await;
@@ -707,7 +707,7 @@ async fn e2e_workflow_with_size_param() {
     let mut args = HashMap::new();
     args.insert("x".into(), JsonValue::Number(42.into()));
     let result = run_with_args(
-        r#"workflow f(x: Size) -> Size { x }"#,
+        r#"workflow f(x: Number) -> Number { x }"#,
         args,
     ).await.unwrap();
     assert_eq!(result, JsonValue::Number(42.into()));
@@ -720,7 +720,7 @@ async fn e2e_workflow_with_multiple_params() {
     args.insert("b".into(), JsonValue::Number(10.into()));
     let result = run_with_args(
         r#"
-workflow f(a: String, b: Size) -> String {
+workflow f(a: String, b: Number) -> String {
     a
 }
 "#,
@@ -823,7 +823,7 @@ async fn e2e_schema_field_access_deferred() {
 "workflow f() -> Schema {
     let schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
     let val: schema = js { ({\"x\": 42}) }
-    let x: Size = js val.x
+    let x: Number = js val.x
     x
 }
 ", vec![]).await;
@@ -835,10 +835,10 @@ async fn e2e_schema_field_access_deferred() {
 #[tokio::test]
 async fn e2e_schema_from_js_source() {
     let result = run(
-"workflow f() -> Size {
+"workflow f() -> Number {
     let s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
     let val: s = js { ({\"x\": 42}) }
-    let x: Size = js val.x
+    let x: Number = js val.x
     x
 }
 ", vec![]).await;
@@ -849,7 +849,7 @@ async fn e2e_schema_from_js_source() {
 #[tokio::test]
 async fn e2e_schema_in_for_loop_iteration() {
     let result = run(
-"workflow f() -> Size {
+"workflow f() -> Number {
     let items: Schema = js [1, 2]
     for item in items {
         ask \"got item\"
@@ -863,12 +863,12 @@ async fn e2e_schema_in_for_loop_iteration() {
 #[tokio::test]
 async fn e2e_schema_assign_reregisters() {
     let result = run(
-"workflow f() -> Size {
+"workflow f() -> Number {
     var s: Schema = js { ({\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}}}) }
     let v1: s = js { ({\"a\": 1}) }
     s = js { ({\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"integer\"}}}) }
     let v2: s = js { ({\"b\": 2}) }
-    let b: Size = js v2.b
+    let b: Number = js v2.b
     b
 }
 ", vec![]).await;
@@ -879,14 +879,14 @@ async fn e2e_schema_assign_reregisters() {
 #[tokio::test]
 async fn e2e_schema_dirty_after_control_flow() {
     let result = run(
-"workflow f() -> Size {
+"workflow f() -> Number {
     var s: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
     let flag = true
     if (flag == true) {
         s = js { ({\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"integer\"}}}) }
     }
     let val: s = js { ({\"y\": 99}) }
-    let y: Size = js val.y
+    let y: Number = js val.y
     y
 }
 ", vec![]).await;
@@ -897,10 +897,10 @@ async fn e2e_schema_dirty_after_control_flow() {
 #[tokio::test]
 async fn e2e_nested_schema_annotation() {
     let result = run(
-"workflow f() -> Size {
+"workflow f() -> Number {
     let meta: Schema = js { ({\"type\":\"object\",\"properties\":{\"val\":{\"type\":\"integer\"}}}) }
     let inner: meta = js { ({\"val\": 42}) }
-    let n: Size = js inner.val
+    let n: Number = js inner.val
     n
 }
 ", vec![]).await;
@@ -913,10 +913,10 @@ async fn e2e_nested_schema_annotation() {
 #[tokio::test]
 async fn schema_corner_forward_reference_fails() {
     let result = run(
-"workflow f() -> Size {
+"workflow f() -> Number {
     let data: my_schema = js { ({\"x\": 1}) }
     let my_schema: Schema = js { ({\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"}}}) }
-    let x: Size = js data.x
+    let x: Number = js data.x
     x
 }
 ", vec![]).await;
@@ -1041,7 +1041,7 @@ async fn schema_corner_for_loop_over_schema_array() {
 async fn interp_js_backtick() {
     let result = run_ok(
 "workflow f() -> String {
-    let x: Size = js 10
+    let x: Number = js 10
     ask \"Result: `x * 2`\"
 }
 ", vec!["ok".to_string()]).await;
@@ -1192,7 +1192,7 @@ r#"workflow main() -> String {
 #[tokio::test]
 async fn eval_type_error_non_function() {
     // eval on a non-function value should fail at type-checking time.
-    // 'x' is Size (integer), not a function type (A -> B).
+    // 'x' is Number (integer), not a function type (A -> B).
     let err = run_err(
 r#"workflow main() -> String {
     let x = 42

@@ -57,8 +57,8 @@ fn string_lit() {
 }
 
 #[test]
-fn size_lit() {
-    ok(r#"workflow f() -> Size { 42 }"#);
+fn number_lit() {
+    ok(r#"workflow f() -> Number { 42 }"#);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn let_annotated() {
 #[test]
 fn let_infer() {
     ok(r#"
-        workflow f() -> Size {
+        workflow f() -> Number {
             let x = 42
             x
         }
@@ -160,7 +160,7 @@ fn if_no_else_returns_unit() {
 #[test]
 fn seq_returns_last() {
     ok(r#"
-        workflow f() -> Size {
+        workflow f() -> Number {
             "ignored"
             42
         }
@@ -241,8 +241,8 @@ fn err_ask_is_not_oracle() {
     // ask always returns String — cannot be checked against non-String.
     err(
         r#"
-            workflow f() -> Size {
-                let x: Size = ask "give me a number"
+            workflow f() -> Number {
+                let x: Number = ask "give me a number"
                 x
             }
         "#,
@@ -295,7 +295,7 @@ fn ge_returns_bool() {
 #[test]
 fn subtype_reflexivity() {
     ok(r#"workflow f() -> String { "hello" }"#);
-    ok(r#"workflow f() -> Size { 42 }"#);
+    ok(r#"workflow f() -> Number { 42 }"#);
     ok(r#"workflow f() -> Bool { true }"#);
     ok(r#"workflow f() -> () { while (true) { "loop" } }"#);
 }
@@ -363,8 +363,8 @@ fn err_undefined_variable() {
 fn err_type_mismatch_let() {
     err(
         r#"
-            workflow f() -> Size {
-                let x: Size = "hello"
+            workflow f() -> Number {
+                let x: Number = "hello"
                 x
             }
         "#,
@@ -440,7 +440,7 @@ fn err_undefined_type() {
 fn err_workflow_return_mismatch() {
     err(
         r#"
-            workflow f() -> Size {
+            workflow f() -> Number {
                 "wrong type"
             }
         "#,
@@ -457,7 +457,7 @@ fn js_requires_annotation() {
     // Unannotated `js` binding is a type error — same as tool.
     err(
         r#"
-            workflow f() -> Size {
+            workflow f() -> Number {
                 let x = js 2 + 3
                 x
             }
@@ -470,8 +470,8 @@ fn js_requires_annotation() {
 fn js_with_annotation_succeeds() {
     // Annotated `js` binding should pass — the annotation provides a checking type.
     ok(r#"
-        workflow f() -> Size {
-            let x: Size = js 2 + 3
+        workflow f() -> Number {
+            let x: Number = js 2 + 3
             x
         }
     "#);

@@ -16,7 +16,7 @@ hadl examples/hello.hadl --copilot  # Run with real LLM calls
 ### Workflows & Types
 
 ```hadl
-type Person = { name: String, age: Size }   // stored as Schema + JS constructor
+type Person = { name: String, age: Number }   // stored as Schema + JS constructor
 
 workflow greet(name: String) -> String {
     let greeting: String = tool "Generate a greeting for `name`"
@@ -24,7 +24,7 @@ workflow greet(name: String) -> String {
 }
 ```
 
-Primitives: `String`, `Size`, `Bool`, `Schema`. Composites: `(A -> B)` arrow types. Structured data uses JavaScript objects/arrays via `js`.
+Primitives: `String`, `Number`, `Bool`, `Schema`. Composites: `(A -> B)` arrow types. Structured data uses JavaScript objects/arrays via `js`.
 
 ### Prompts
 
@@ -50,9 +50,9 @@ for item in items { say "Processing `item`" }
 All arithmetic and computation is done through embedded JS via `boa_engine`:
 
 ```hadl
-let x: Size = js 2 + 3                  // Inline JS
-let total: Size = js remaining - cost    // HADL vars accessible in JS
-let result: Size = js {                  // Multi-line JS block
+let x: Number = js 2 + 3                  // Inline JS
+let total: Number = js remaining - cost    // HADL vars accessible in JS
+let result: Number = js {                  // Multi-line JS block
     let factor = x * 2;
     factor + 10
 }
@@ -85,8 +85,8 @@ say "Name: `person.name`"   // JS field access, validated against generated sche
 Workflows are values with arrow types. `eval` calls a generated workflow:
 
 ```hadl
-let scorer: (String -> Size) = tool "Create a scoring workflow"
-let score: Size = eval scorer("item description")
+let scorer: (String -> Number) = tool "Create a scoring workflow"
+let score: Number = eval scorer("item description")
 ```
 
 ### Policy Enforcement

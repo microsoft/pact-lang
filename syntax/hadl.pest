@@ -10,7 +10,7 @@ expr_entry = { SOI ~ expr ~ EOI }
 pragma        = { "@" ~ pragma_kind }
 pragma_kind   = { pragma_policy | pragma_retries }
 pragma_policy = { "policy" ~ string_lit }
-pragma_retries = { "retries" ~ size_lit }
+pragma_retries = { "retries" ~ number_lit }
 
 declaration = { workflow_decl | type_decl }
 type_decl     = { "type" ~ ident ~ "=" ~ ty }
@@ -21,10 +21,10 @@ param  = { ident ~ ":" ~ ty }
 
 ty = { ty_arrow | ty_atom }
 ty_arrow = { "(" ~ ty ~ "->" ~ ty ~ ")" }
-ty_atom = { ty_unit | ty_string | ty_size | ty_bool | ty_schema | ty_policy | ty_named }
+ty_atom = { ty_unit | ty_string | ty_number | ty_bool | ty_schema | ty_policy | ty_named }
 ty_unit   = { "()" }
 ty_string = { "String" }
-ty_size   = { "Size" }
+ty_number = { "Number" }
 ty_bool   = { "Bool" }
 ty_schema = { "Schema" }
 ty_policy = { "Policy" }
@@ -37,7 +37,7 @@ cmp_op = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
 expr_atom = {
     let_expr | var_expr | for_expr | while_expr | if_expr
   | enforce_expr | eval_expr | js_expr | ask_expr | say_expr | tool_expr | agent_expr
-  | paren_expr | string_lit | size_lit | bool_lit | assign_or_var
+  | paren_expr | string_lit | number_lit | bool_lit | assign_or_var
 }
 
 enforce_expr = { "enforce" ~ ident }
@@ -70,13 +70,17 @@ paren_expr = { "(" ~ expr ~ ")" }
 
 string_lit   = @{ "\"" ~ string_inner ~ "\"" }
 string_inner = @{ (!"\"" ~ !"\\" ~ ANY | "\\" ~ ANY)* }
-size_lit = @{ ASCII_DIGIT+ }
+number_lit = @{
+    "-"?
+    ~ ( (ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT*)?) | ("." ~ ASCII_DIGIT+) )
+    ~ (("e" | "E") ~ ("+" | "-")? ~ ASCII_DIGIT+)?
+}
 bool_lit = { "true" | "false" }
 
 ident = @{ !reserved ~ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 reserved = {
     ("workflow" | "type" | "let" | "var" | "for" | "in" | "while" | "if" | "else"
     | "enforce" | "ask" | "say" | "tool" | "agent" | "js" | "eval" | "as" | "true" | "false"
-    | "String" | "Size" | "Bool" | "Schema" | "Policy")
+    | "String" | "Number" | "Bool" | "Schema" | "Policy")
     ~ !(ASCII_ALPHANUMERIC | "_")
 }

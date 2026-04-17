@@ -128,6 +128,23 @@ fn json_to_js(val: &JsonValue, ctx: &mut boa_engine::Context) -> Result<JsValue,
     }
 }
 
+/// Convert an f64 to a `serde_json::Value::Number`, preserving integer identity
+/// when the value is a whole number within i64 range. Falls back to Null for
+/// NaN/Infinity (which serde_json cannot represent).
+pub fn f64_to_json_number(n: f64) -> JsonValue {
+    if !n.is_finite() {
+        return JsonValue::Null;
+    }
+    if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
+        JsonValue::Number((n as i64).into())
+    } else {
+        match serde_json::Number::from_f64(n) {
+            Some(num) => JsonValue::Number(num),
+            None => JsonValue::Null,
+        }
+    }
+}
+
 /// Convert a Boa `JsValue` to a `serde_json::Value`.
 fn js_to_json(val: &JsValue, ctx: &mut boa_engine::Context) -> Result<JsonValue, String> {
     if val.is_null() || val.is_undefined() {
@@ -139,14 +156,8 @@ fn js_to_json(val: &JsValue, ctx: &mut boa_engine::Context) -> Result<JsonValue,
             Err("JavaScript returned NaN".into())
         } else if n.is_infinite() {
             Err("JavaScript returned Infinity".into())
-        } else if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
-            // Integer-valued float → store as integer for HADL Size compatibility
-            Ok(JsonValue::Number((n as i64).into()))
         } else {
-            Ok(JsonValue::Number(
-                serde_json::Number::from_f64(n)
-                    .ok_or_else(|| "Number conversion failed".to_string())?,
-            ))
+            Ok(f64_to_json_number(n))
         }
     } else if let Some(s) = val.as_string() {
         Ok(JsonValue::String(s.to_std_string_escaped()))

@@ -156,7 +156,7 @@ fn subtype_resolved(sub: &Type, sup: &Type) -> bool {
         // Reflexivity for base types
         (Type::Unit, Type::Unit) => true,
         (Type::String, Type::String) => true,
-        (Type::Size, Type::Size) => true,
+        (Type::Number, Type::Number) => true,
         (Type::Bool, Type::Bool) => true,
         (Type::Schema, Type::Schema) => true,
         (Type::Policy, Type::Policy) => true,
@@ -183,7 +183,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
     match expr {
         // --- Literals ---
         Expr::StringLit(_) => Ok(Type::String),
-        Expr::SizeLit { .. } => Ok(Type::Size),
+        Expr::NumberLit { .. } => Ok(Type::Number),
         Expr::BoolLit { .. } => Ok(Type::Bool),
 
         // --- Variable lookup ---
@@ -547,7 +547,7 @@ fn is_oracle(expr: &Expr) -> bool {
 fn span_of(expr: &Expr) -> Span {
     match expr {
         Expr::StringLit(lit) => lit.span,
-        Expr::SizeLit { span, .. } => *span,
+        Expr::NumberLit { span, .. } => *span,
         Expr::BoolLit { span, .. } => *span,
         Expr::Var(id) => id.span,
         Expr::Let { name, .. } => name.span,
@@ -573,8 +573,8 @@ pub fn schema_to_type(schema: &types::SchemaType) -> Type {
     match schema {
         SchemaType::Null => Type::Unit,
         SchemaType::Boolean => Type::Bool,
-        SchemaType::Integer { .. } => Type::Size,
-        SchemaType::Number { .. } => Type::Size,
+        SchemaType::Integer { .. } => Type::Number,
+        SchemaType::Number { .. } => Type::Number,
         SchemaType::String { .. } => Type::String,
         SchemaType::Enum(_) => Type::String,
         SchemaType::Array { .. } => Type::Schema,

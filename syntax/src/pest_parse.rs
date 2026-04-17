@@ -67,9 +67,15 @@ fn build_pragma(pair: pest::iterators::Pair<Rule>) -> Result<Pragma, String> {
                 }
                 Rule::pragma_retries => {
                     let n = first_inner(kind)?;
-                    let value = n.as_str().parse::<u64>()
+                    let raw = n.as_str();
+                    let f = raw.parse::<f64>()
                         .map_err(|e| format!("Invalid retries value: {e}"))?;
-                    Ok(Pragma::Retries(value))
+                    if !f.is_finite() || f < 0.0 || f.fract() != 0.0 || f > u64::MAX as f64 {
+                        return Err(format!(
+                            "@retries expects a non-negative integer, got `{raw}`"
+                        ));
+                    }
+                    Ok(Pragma::Retries(f as u64))
                 }
                 _ => Err(format!("Unknown pragma kind: {:?}", kind.as_rule())),
             }
@@ -145,7 +151,7 @@ fn build_type(pair: pest::iterators::Pair<Rule>) -> Result<Type, String> {
         // ty can directly contain an atom
         Rule::ty_unit => Ok(Type::Unit),
         Rule::ty_string => Ok(Type::String),
-        Rule::ty_size => Ok(Type::Size),
+        Rule::ty_number => Ok(Type::Number),
         Rule::ty_bool => Ok(Type::Bool),
         Rule::ty_schema => Ok(Type::Schema),
         Rule::ty_policy => Ok(Type::Policy),
@@ -161,7 +167,7 @@ fn build_type_atom(pair: pest::iterators::Pair<Rule>) -> Result<Type, String> {
     match pair.as_rule() {
         Rule::ty_unit => Ok(Type::Unit),
         Rule::ty_string => Ok(Type::String),
-        Rule::ty_size => Ok(Type::Size),
+        Rule::ty_number => Ok(Type::Number),
         Rule::ty_bool => Ok(Type::Bool),
         Rule::ty_schema => Ok(Type::Schema),
         Rule::ty_policy => Ok(Type::Policy),
@@ -236,11 +242,11 @@ fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
             let s = build_string(inner)?;
             Ok(Expr::StringLit(s))
         }
-        Rule::size_lit => {
+        Rule::number_lit => {
             let span = span_of(&inner);
-            let value = inner.as_str().parse::<u64>()
-                .map_err(|e| format!("Invalid size literal: {e}"))?;
-            Ok(Expr::SizeLit { value, span })
+            let value = inner.as_str().parse::<f64>()
+                .map_err(|e| format!("Invalid number literal: {e}"))?;
+            Ok(Expr::NumberLit { value, span })
         }
         Rule::bool_lit => {
             let span = span_of(&inner);
@@ -558,7 +564,7 @@ workflow demo() -> String {
     #[test]
     fn parse_js_expr() {
         let src = r#"
-workflow calc() -> Size {
+workflow calc() -> Number {
     let x = js 2 + 3
     x
 }
@@ -570,8 +576,8 @@ workflow calc() -> Size {
     #[test]
     fn parse_js_block() {
         let src = r#"
-workflow f() -> Size {
-    let x: Size = js {
+workflow f() -> Number {
+    let x: Number = js {
         var a = 10
         var b = 20
         a + b
@@ -645,8 +651,8 @@ workflow f() -> String {
     #[test]
     fn parse_js_block_deeply_nested() {
         let src = r#"
-workflow f() -> Size {
-    let x: Size = js {
+workflow f() -> Number {
+    let x: Number = js {
         function outer() {
             function inner() {
                 return 42
@@ -754,9 +760,9 @@ workflow esc() -> String {
     }
 
     #[test]
-    fn parse_size_literals() {
+    fn parse_number_literals() {
         let src = r#"
-workflow sizes() -> Size {
+workflow numbers() -> Number {
     let a = 0
     let b = 42
     let c = 999999
@@ -771,12 +777,12 @@ workflow sizes() -> Size {
         match &wf.body {
             Expr::Seq(exprs) => {
                 assert_eq!(exprs.len(), 4);
-                let expected = [0u64, 42, 999999];
+                let expected = [0.0_f64, 42.0, 999999.0];
                 for (i, exp) in expected.iter().enumerate() {
                     match &exprs[i] {
                         Expr::Let { value, .. } => match value.as_ref() {
-                            Expr::SizeLit { value: v, .. } => assert_eq!(v, exp),
-                            other => panic!("Expected SizeLit, got: {other:?}"),
+                            Expr::NumberLit { value: v, .. } => assert_eq!(v, exp),
+                            other => panic!("Expected NumberLit, got: {other:?}"),
                         },
                         other => panic!("Expected Let, got: {other:?}"),
                     }
@@ -784,6 +790,99 @@ workflow sizes() -> Size {
             }
             other => panic!("Expected Seq, got: {other:?}"),
         }
+    }
+
+    // ===================================================================
+    // Number literal edge cases
+    // ===================================================================
+
+    #[test]
+    fn parse_negative_number_lit() {
+        let src = "workflow f() -> Number { -42 }";
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::NumberLit { value, .. } => assert_eq!(*value, -42.0),
+            other => panic!("Expected NumberLit(-42), got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_fractional_number_lit() {
+        let src = "workflow f() -> Number { 3.14 }";
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::NumberLit { value, .. } => assert!((*value - 3.14).abs() < 1e-9),
+            other => panic!("Expected NumberLit(3.14), got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_exponent_number_lit() {
+        for lit in &["1e3", "2.5e10", "1.5E-2", "-.5e+2"] {
+            let src = format!("workflow f() -> Number {{ {lit} }}");
+            let program = parse_program(&src)
+                .unwrap_or_else(|e| panic!("Failed to parse {lit}: {e}"));
+            let wf = match &program.declarations[0] {
+                Declaration::Workflow(wf) => wf,
+                _ => panic!("Expected workflow"),
+            };
+            match &wf.body {
+                Expr::NumberLit { .. } => {}
+                other => panic!("Expected NumberLit for {lit}, got: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_leading_dot_number_lit() {
+        let src = "workflow f() -> Number { .25 }";
+        let program = parse_program(src).unwrap();
+        let wf = match &program.declarations[0] {
+            Declaration::Workflow(wf) => wf,
+            _ => panic!("Expected workflow"),
+        };
+        match &wf.body {
+            Expr::NumberLit { value, .. } => assert_eq!(*value, 0.25),
+            other => panic!("Expected NumberLit(0.25), got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retries_rejects_fractional() {
+        let src = "@retries 3.5\nworkflow f() -> Number { 1 }";
+        let err = parse_program(src).unwrap_err();
+        assert!(
+            err.contains("@retries"),
+            "expected @retries error; got: {err}"
+        );
+    }
+
+    #[test]
+    fn retries_rejects_negative() {
+        let src = "@retries -1\nworkflow f() -> Number { 1 }";
+        let err = parse_program(src).unwrap_err();
+        assert!(
+            err.contains("@retries") || err.contains("expected"),
+            "expected parse error; got: {err}"
+        );
+    }
+
+    #[test]
+    fn retries_accepts_nonnegative_integer() {
+        let src = "@retries 5\nworkflow f() -> Number { 1 }";
+        let program = parse_program(src).unwrap();
+        assert!(program
+            .pragmas
+            .iter()
+            .any(|p| matches!(p, Pragma::Retries(5))));
     }
 
     // ===================================================================
@@ -940,7 +1039,7 @@ workflow wloop() -> String {
     #[test]
     fn parse_semicolons() {
         let src = r#"
-workflow semi() -> Size {
+workflow semi() -> Number {
     let a = 1; let b = 2; a
 }
 "#;
@@ -998,7 +1097,7 @@ workflow commented() -> String {
     #[test]
     fn parse_inline_comment() {
         let src = r#"
-workflow inlined() -> Size {
+workflow inlined() -> Number {
     let x = 42 // inline comment after let
     x // return x
 }
@@ -1015,8 +1114,8 @@ workflow inlined() -> Size {
                     Expr::Let { name, value, .. } => {
                         assert_eq!(name.name, "x");
                         match value.as_ref() {
-                            Expr::SizeLit { value: 42, .. } => {}
-                            other => panic!("Expected SizeLit(42), got: {other:?}"),
+                            Expr::NumberLit { value: v, .. } if *v == 42.0 => {}
+                            other => panic!("Expected NumberLit(42), got: {other:?}"),
                         }
                     }
                     other => panic!("Expected Let, got: {other:?}"),
@@ -1041,7 +1140,7 @@ workflow first() -> String {
     ask "I am first"
 }
 
-workflow second() -> Size {
+workflow second() -> Number {
     42
 }
 
@@ -1165,7 +1264,7 @@ workflow greet() -> String {
     #[test]
     fn parse_mutable_var_and_assign() {
         let src = r#"
-workflow mutate() -> Size {
+workflow mutate() -> Number {
     var x = 1
     x = 2
     x
@@ -1185,8 +1284,8 @@ workflow mutate() -> Size {
                         assert_eq!(name.name, "x");
                         assert!(*mutable, "should be mutable (var)");
                         match value.as_ref() {
-                            Expr::SizeLit { value: 1, .. } => {}
-                            other => panic!("Expected SizeLit(1), got: {other:?}"),
+                            Expr::NumberLit { value: v, .. } if *v == 1.0 => {}
+                            other => panic!("Expected NumberLit(1), got: {other:?}"),
                         }
                     }
                     other => panic!("Expected Let, got: {other:?}"),
@@ -1196,8 +1295,8 @@ workflow mutate() -> Size {
                     Expr::Assign { target, value } => {
                         assert_eq!(target.name, "x");
                         match value.as_ref() {
-                            Expr::SizeLit { value: 2, .. } => {}
-                            other => panic!("Expected SizeLit(2), got: {other:?}"),
+                            Expr::NumberLit { value: v, .. } if *v == 2.0 => {}
+                            other => panic!("Expected NumberLit(2), got: {other:?}"),
                         }
                     }
                     other => panic!("Expected Assign, got: {other:?}"),
@@ -1220,7 +1319,7 @@ workflow mutate() -> Size {
     fn parse_error_reserved_word_as_ident() {
         // "if" is reserved and cannot be used as a variable name
         let src = r#"
-workflow bad() -> Size {
+workflow bad() -> Number {
     let if = 1
     if
 }
@@ -1232,7 +1331,7 @@ workflow bad() -> Size {
 
         // "while" is also reserved
         let src2 = r#"
-workflow bad2() -> Size {
+workflow bad2() -> Number {
     let while = 1
     while
 }
@@ -1244,7 +1343,7 @@ workflow bad2() -> Size {
 
         // "let" is also reserved
         let src3 = r#"
-workflow bad3() -> Size {
+workflow bad3() -> Number {
     let let = 1
     let
 }
@@ -1288,7 +1387,7 @@ workflow demo() -> String {
     fn parse_enforce_is_reserved() {
         // "enforce" should not be usable as a variable name
         let src = r#"
-workflow bad() -> Size {
+workflow bad() -> Number {
     let enforce = 1
     enforce
 }

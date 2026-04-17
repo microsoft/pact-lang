@@ -37,15 +37,15 @@ workflow clinical_trial() -> String {
     // Multi-patient data collection
     let patient_ids: Schema = tool "Return a JSON array of 3 patient IDs: [\"PT-001\", \"PT-002\", \"PT-003\"]"
 
-    var total_score: Size = 0
-    var patient_count: Size = 0
+    var total_score: Number = 0
+    var patient_count: Number = 0
 
     for pid in patient_ids {
         // CRF data validated against generated schema + policy-checked
         let visit: crf_schema = tool "Generate realistic CRF data for patient `pid` at week 12 in this clinical trial: `trial`. The CRF schema is: `crf_schema`. Return valid JSON with patient_id set to `pid`, visit_week 12, and clinically plausible values for every field defined in the schema. Return only the JSON object, nothing else." as role
 
         // Deterministic scoring via Boa JS engine
-        let score: Size = js eval(final_formula)
+        let score: Number = js eval(final_formula)
 
         total_score = js total_score + score
         patient_count = js patient_count + 1
@@ -54,7 +54,7 @@ workflow clinical_trial() -> String {
     }
 
     // Cohort summary
-    let avg_score: Size = js Math.round(total_score / patient_count)
+    let avg_score: Number = js Math.round(total_score / patient_count)
     say "Cohort average `score_spec.score_name` (0-100 scale): `avg_score`"
 
     // Disease activity classification using generated thresholds

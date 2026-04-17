@@ -35,7 +35,7 @@ pub fn json_to_type(val: &JsonValue) -> Type {
     match val {
         JsonValue::Null => Type::Unit,
         JsonValue::Bool(_) => Type::Bool,
-        JsonValue::Number(_) => Type::Size,
+        JsonValue::Number(_) => Type::Number,
         JsonValue::String(_) => Type::String,
         JsonValue::Array(_) => Type::Schema,
         JsonValue::Object(_) => Type::Schema,
