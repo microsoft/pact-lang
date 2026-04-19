@@ -182,8 +182,8 @@ impl CedarValidator {
                     ActionPattern::InvokeAgent => {
                         Some("action == HADL::Action::\"InvokeAgent\"".to_string())
                     }
-                    ActionPattern::ExecuteTool => {
-                        Some("action == HADL::Action::\"ExecuteTool\"".to_string())
+                    ActionPattern::ExecuteGen => {
+                        Some("action == HADL::Action::\"ExecuteGen\"".to_string())
                     }
                     ActionPattern::ActionType { action } => {
                         Some(format!("action == HADL::Action::\"{}\"", action))
@@ -274,7 +274,7 @@ impl CedarValidator {
             ActionPattern::ReadFile => "== HADL::Action::\"ReadFile\"".to_string(),
             ActionPattern::WriteFile => "== HADL::Action::\"WriteFile\"".to_string(),
             ActionPattern::InvokeAgent => "== HADL::Action::\"InvokeAgent\"".to_string(),
-            ActionPattern::ExecuteTool => "== HADL::Action::\"ExecuteTool\"".to_string(),
+            ActionPattern::ExecuteGen => "== HADL::Action::\"ExecuteGen\"".to_string(),
             ActionPattern::ActionType { action } => {
                 format!("== HADL::Action::\"{}\"", action)
             }
@@ -315,7 +315,7 @@ impl CedarValidator {
         let Resource::NodeOutput { node_id } = &triplet.resource;
         let mut attrs = serde_json::json!({ "node_id": node_id });
 
-        if let Action::ExecuteTool { description } = &triplet.action {
+        if let Action::ExecuteGen { description } = &triplet.action {
             attrs["command"] = serde_json::Value::String(description.clone());
         }
 
@@ -339,7 +339,7 @@ impl CedarValidator {
         .expect("Invalid principal UID");
 
         let action_name = match &triplet.action {
-            Action::ExecuteTool { .. } => "ExecuteTool",
+            Action::ExecuteGen { .. } => "ExecuteGen",
             Action::ReadFile { .. } => "ReadFile",
             Action::WriteFile { .. } => "WriteFile",
             Action::InvokeAgent { .. } => "InvokeAgent",

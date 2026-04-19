@@ -198,10 +198,10 @@ async fn eval_seq() {
 
 #[tokio::test]
 async fn tool_fallback_without_client() {
-    let prog = parse_program(r#"workflow f() -> String { tool "do something" }"#);
+    let prog = parse_program(r#"workflow f() -> String { gen "do something" }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::String("[tool result for: do something]".into()));
+    assert_eq!(result, JsonValue::String("[gen result for: do something]".into()));
 }
 
 #[tokio::test]
@@ -217,12 +217,12 @@ async fn tool_with_interpolation() {
     let prog = parse_program("
         workflow f() -> String {
             let name = \"rust\"
-            tool \"search for `name`\"
+            gen \"search for `name`\"
         }
     ");
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    assert_eq!(result, JsonValue::String("[tool result for: search for rust]".into()));
+    assert_eq!(result, JsonValue::String("[gen result for: search for rust]".into()));
 }
 
 // --- Event emission ---
@@ -256,7 +256,7 @@ async fn events_emitted_during_run() {
     let prog = parse_program("
         workflow greet() -> String {
             let name = ask \"your name?\"
-            tool \"greet `name`\"
+            gen \"greet `name`\"
         }
     ");
     let mut interp = Interpreter::new(ctx, None);
@@ -264,11 +264,11 @@ async fn events_emitted_during_run() {
 
     let events = comm.events.lock().unwrap();
 
-    // Should have: Started, WorkflowEntered, UserPrompt, UserInput, ToolExecuting, ToolComplete, Completed
+    // Should have: Started, WorkflowEntered, UserPrompt, UserInput, GenExecuting, GenComplete, Completed
     assert!(events.iter().any(|e| matches!(e, RuntimeEvent::Started)));
     assert!(events.iter().any(|e| matches!(e, RuntimeEvent::WorkflowEntered(_))));
     assert!(events.iter().any(|e| matches!(e, RuntimeEvent::UserPrompt(_))));
-    assert!(events.iter().any(|e| matches!(e, RuntimeEvent::ToolExecuting(d) if d.contains("alice"))));
+    assert!(events.iter().any(|e| matches!(e, RuntimeEvent::GenExecuting(d) if d.contains("alice"))));
     assert!(events.iter().any(|e| matches!(e, RuntimeEvent::Completed(_))));
 }
 
@@ -328,7 +328,7 @@ async fn say_emits_say_event_with_interpolation() {
 #[tokio::test]
 async fn no_policy_allows_tool() {
     // With no policy validator, tools should execute normally
-    let prog = parse_program(r#"workflow f() -> String { tool "allowed" }"#);
+    let prog = parse_program(r#"workflow f() -> String { gen "allowed" }"#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(result.is_ok());
@@ -359,7 +359,7 @@ async fn policy_deny_produces_error() {
         comm: Arc::new(MockComm(vec![])),
         copilot_client: None,
     };
-    let prog = parse_program(r#"workflow f() -> String { tool "forbidden" }"#);
+    let prog = parse_program(r#"workflow f() -> String { gen "forbidden" }"#);
     let mut interp = Interpreter::new(ctx, Some(validator));
     let result = interp.run(&prog, &HashMap::new()).await;
     assert!(result.is_err());
@@ -525,7 +525,7 @@ async fn js_writeback_immutable_unchanged() {
 #[tokio::test]
 async fn gradual_policy_installs_and_blocks() {
     // Tool mock returns a valid PolicySpec JSON with a forbid rule,
-    // then subsequent tool calls are checked against it.
+    // then subsequent gen calls are checked against it.
     let policy_json = serde_json::json!({
         "version": "1.0",
         "policies": [
@@ -542,7 +542,7 @@ async fn gradual_policy_installs_and_blocks() {
                 "description": "block analyst from salary data",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [
                     { "type": "file_matches", "pattern": "salary" }
@@ -629,7 +629,7 @@ async fn gradual_policy_merges_with_existing() {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }
@@ -669,13 +669,13 @@ async fn dynamic_principal_resolution() {
     let prog = parse_program(r#"
 workflow f() -> String {
     let role = "tester"
-    tool "do something" as role
+    gen "do something" as role
 }
 "#);
     let mut interp = Interpreter::new(make_ctx(vec![]), None);
     let result = interp.run(&prog, &HashMap::new()).await.unwrap();
-    // In mock mode, tool returns "[tool result for: do something]"
-    assert!(result.as_str().unwrap().contains("tool result for"));
+    // In mock mode, gen returns "[gen result for: do something]"
+    assert!(result.as_str().unwrap().contains("gen result for"));
 }
 
 #[tokio::test]
@@ -683,12 +683,12 @@ async fn parse_policy_type_annotation() {
     // Verify that `Policy` parses as a type annotation and typechecks
     let src = r#"
 workflow f() -> String {
-    let rules: Policy = tool "generate policy"
+    let rules: Policy = gen "generate policy"
     "done"
 }
 "#;
     let program = syntax::parse_program(src).expect("should parse Policy type");
-    // Type-check should pass (tool is an oracle, Policy is a valid type)
+    // Type-check should pass (gen is an oracle, Policy is a valid type)
     assert!(syntax::check_program(&program).is_ok(), "Policy type should typecheck");
 }
 
@@ -698,7 +698,7 @@ workflow f() -> String {
 async fn enforce_parses_and_typechecks() {
     let src = r#"
 workflow f() -> String {
-    let rules: Policy = tool "generate policy"
+    let rules: Policy = gen "generate policy"
     enforce rules
     "done"
 }
@@ -739,7 +739,7 @@ async fn enforce_installs_and_blocks() {
                 "description": "block analyst from salary data",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [
                     { "type": "file_matches", "pattern": "salary" }
@@ -879,7 +879,7 @@ async fn enforce_normalizes_unknown_action() {
     // Should succeed — normalize keeps the action type as-is (no conditions
     // to provide specificity, so forcing to Any would create a deny-all).
     // The forbid rule installs but is inert: "delete_database" never matches
-    // ExecuteTool at runtime.
+    // ExecuteGen at runtime.
     let result = interp.enforce_gradual_policy("rules", bad_action_json, &[]).await;
     assert!(result.is_ok(), "policy with non-standard action should install: {:?}", result.err());
 }
@@ -902,7 +902,7 @@ async fn enforce_rejects_unknown_principal_literal() {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }
@@ -920,7 +920,7 @@ async fn enforce_rejects_unknown_principal_literal() {
 
     // Build remaining expressions with an `as "superadmin"` clause — not in the policy
     let remaining = vec![
-        Expr::Tool {
+        Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "do something".into(),
                 span: syntax::Span::dummy(),
@@ -957,7 +957,7 @@ async fn enforce_allows_known_principal_literal() {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }
@@ -975,7 +975,7 @@ async fn enforce_allows_known_principal_literal() {
 
     // "analyst" is defined in the policy — should pass
     let remaining = vec![
-        Expr::Tool {
+        Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "do something".into(),
                 span: syntax::Span::dummy(),
@@ -1009,7 +1009,7 @@ async fn enforce_skips_unresolved_variable_principal() {
                 "id": "restrict-analyst",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }
@@ -1027,7 +1027,7 @@ async fn enforce_skips_unresolved_variable_principal() {
     // Note: `role` is NOT bound in the environment — simulates unassigned variable
 
     let remaining = vec![
-        Expr::Tool {
+        Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "do something".into(),
                 span: syntax::Span::dummy(),
@@ -1060,7 +1060,7 @@ async fn enforce_rejects_resolved_variable_with_unknown_principal() {
                 "id": "restrict-analyst",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }
@@ -1079,7 +1079,7 @@ async fn enforce_rejects_resolved_variable_with_unknown_principal() {
     interp.env.bind("role".into(), JsonValue::String("hacker".into()), false);
 
     let remaining = vec![
-        Expr::Tool {
+        Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "do something".into(),
                 span: syntax::Span::dummy(),
@@ -1113,7 +1113,7 @@ async fn enforce_scoped_stops_at_next_enforce() {
                 "id": "restrict-analyst",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }
@@ -1130,11 +1130,11 @@ async fn enforce_scoped_stops_at_next_enforce() {
     interp.env.set_is_policy("rules", true);
 
     // The remaining expressions have:
-    // 1. A tool call with `as "analyst"` (valid — in this policy)
+    // 1. A gen call with `as "analyst"` (valid — in this policy)
     // 2. An enforce of another policy variable
-    // 3. A tool call with `as "superadmin"` (after the next enforce — should NOT be checked)
+    // 3. A gen call with `as "superadmin"` (after the next enforce — should NOT be checked)
     let remaining = vec![
-        Expr::Tool {
+        Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "query data".into(),
                 span: syntax::Span::dummy(),
@@ -1152,7 +1152,7 @@ async fn enforce_scoped_stops_at_next_enforce() {
                 span: syntax::Span::dummy(),
             },
         },
-        Expr::Tool {
+        Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "admin action".into(),
                 span: syntax::Span::dummy(),
@@ -1191,7 +1191,7 @@ async fn policy_let_does_not_auto_install() {
                 "id": "forbid-analyst-salary",
                 "effect": "forbid",
                 "principal": { "type": "role", "name": "analyst" },
-                "action": { "type": "execute_tool" },
+                "action": { "type": "execute_gen" },
                 "resource": { "type": "any" },
                 "conditions": [{ "type": "file_matches", "pattern": "salary" }]
             }

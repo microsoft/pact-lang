@@ -14,7 +14,7 @@
       "description": "Analysts cannot query salary or financial data",
       "effect": "forbid",
       "principal": { "type": "role", "name": "analyst" },
-      "action": { "type": "execute_tool" },
+      "action": { "type": "execute_gen" },
       "resource": { "type": "any" },
       "conditions": [
         {

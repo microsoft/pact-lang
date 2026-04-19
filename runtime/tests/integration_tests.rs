@@ -398,11 +398,11 @@ async fn e2e_type_error_detected() {
 
 #[tokio::test]
 async fn e2e_tool_requires_annotation() {
-    // `let x = tool "..."` without a type annotation should fail.
+    // `let x = gen "..."` without a type annotation should fail.
     let err = run_err(
         r#"
         workflow f() -> String {
-            let x = tool "do something"
+            let x = gen "do something"
             x
         }
         "#,
@@ -410,7 +410,7 @@ async fn e2e_tool_requires_annotation() {
     )
     .await;
     assert!(
-        err.contains("annotation") || err.contains("tool"),
+        err.contains("annotation") || err.contains("gen"),
         "expected annotation-required error, got: {err}"
     );
 }
@@ -551,11 +551,11 @@ async fn e2e_seq_returns_last() {
 
 #[tokio::test]
 async fn e2e_tool_fallback() {
-    // Without a copilot client, tool returns a deterministic placeholder.
+    // Without a copilot client, gen returns a deterministic placeholder.
     let val = run_ok(
         r#"
         workflow f() -> String {
-            let result: String = tool "translate hello"
+            let result: String = gen "translate hello"
             result
         }
         "#,
@@ -564,7 +564,7 @@ async fn e2e_tool_fallback() {
     .await;
     assert_eq!(
         val,
-        JsonValue::String("[tool result for: translate hello]".into())
+        JsonValue::String("[gen result for: translate hello]".into())
     );
 }
 
@@ -596,7 +596,7 @@ async fn e2e_tool_interpolation() {
         "
         workflow f() -> String {
             let lang = \"rust\"
-            let result: String = tool \"search for `lang`\"
+            let result: String = gen \"search for `lang`\"
             result
         }
         ",
@@ -605,7 +605,7 @@ async fn e2e_tool_interpolation() {
     .await;
     assert_eq!(
         val,
-        JsonValue::String("[tool result for: search for rust]".into())
+        JsonValue::String("[gen result for: search for rust]".into())
     );
 }
 
@@ -619,7 +619,7 @@ async fn e2e_multi_step_workflow() {
         "
         workflow f() -> String {
             let name = ask \"Name?\"
-            let greeting: String = tool \"Greet `name`\"
+            let greeting: String = gen \"Greet `name`\"
             greeting
         }
         ",
@@ -628,7 +628,7 @@ async fn e2e_multi_step_workflow() {
     .await;
     assert_eq!(
         val,
-        JsonValue::String("[tool result for: Greet Alice]".into())
+        JsonValue::String("[gen result for: Greet Alice]".into())
     );
 }
 
@@ -759,7 +759,7 @@ async fn e2e_workflow_param_used_in_interpolation() {
         "
 type Analysis = Schema
 workflow analyze(file_path: String) -> Analysis {
-    tool \"Analyze file at `file_path`\"
+    gen \"Analyze file at `file_path`\"
 }
 ",
         args,
@@ -1255,7 +1255,7 @@ r#"workflow main() -> String {
 async fn policy_type_parses_and_typechecks() {
     let src = r#"
 workflow f() -> String {
-    let rules: Policy = tool "generate policy"
+    let rules: Policy = gen "generate policy"
     "done"
 }
 "#;
@@ -1268,20 +1268,20 @@ async fn dynamic_principal_with_variable() {
     let result = run_ok(r#"
 workflow f() -> String {
     let role = "tester"
-    tool "execute" as role
+    gen "execute" as role
 }
 "#, vec![]).await;
-    assert!(result.as_str().unwrap().contains("tool result"));
+    assert!(result.as_str().unwrap().contains("gen result"));
 }
 
 #[tokio::test]
 async fn dynamic_principal_with_string_literal() {
     let result = run_ok(r#"
 workflow f() -> String {
-    tool "execute" as "custom_role"
+    gen "execute" as "custom_role"
 }
 "#, vec![]).await;
-    assert!(result.as_str().unwrap().contains("tool result"));
+    assert!(result.as_str().unwrap().contains("gen result"));
 }
 
 #[tokio::test]
@@ -1289,7 +1289,7 @@ async fn policy_type_in_type_decl() {
     let src = r#"
 type Rules = Policy
 workflow f() -> String {
-    let r: Rules = tool "generate"
+    let r: Rules = gen "generate"
     "ok"
 }
 "#;
@@ -1304,7 +1304,7 @@ workflow f() -> String {
 async fn enforce_parses_and_typechecks() {
     let src = r#"
 workflow f() -> String {
-    let rules: Policy = tool "generate policy"
+    let rules: Policy = gen "generate policy"
     enforce rules
     "done"
 }

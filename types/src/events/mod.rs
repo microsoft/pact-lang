@@ -24,9 +24,9 @@ pub enum RuntimeEvent {
     /// Program output to the user (non-blocking print).
     Say(String),
     /// Tool is being executed.
-    ToolExecuting(String),
+    GenExecuting(String),
     /// Tool execution completed.
-    ToolComplete(Value),
+    GenComplete(Value),
     /// Reasoning/thinking text from Copilot (streaming delta).
     ReasoningDelta(String),
     /// Complete reasoning block.

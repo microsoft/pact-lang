@@ -20,7 +20,7 @@ pub struct Variable {
     pub mutable: bool,
     /// Concrete type from a resolved Schema (gradual typing).
     pub schema_type: Option<Type>,
-    /// How this variable was produced (tool call provenance).
+    /// How this variable was produced (gen call provenance).
     pub provenance: Option<ToolProvenance>,
     /// Whether this variable holds a Policy value (gradual policy typing).
     pub is_policy: bool,
@@ -168,7 +168,7 @@ impl Environment {
         self.vars.iter().map(|(k, v)| (k.as_str(), &v.value, v.mutable))
     }
 
-    /// Get the causal chain of tool calls contributing to a variable.
+    /// Get the causal chain of gen calls contributing to a variable.
     pub fn causal_chain(&self, var_name: &str) -> Vec<String> {
         let mut chain = Vec::new();
         let mut visited = std::collections::HashSet::new();

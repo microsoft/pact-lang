@@ -108,7 +108,7 @@ pub enum ActionPattern {
     
     /// Match specific action type
     ActionType {
-        action: String,  // "read_file", "write_file", "invoke_agent", "execute_tool"
+        action: String,  // "read_file", "write_file", "invoke_agent", "execute_gen"
     },
     
     /// Match file read operations
@@ -120,8 +120,8 @@ pub enum ActionPattern {
     /// Match agent invocations
     InvokeAgent,
     
-    /// Match tool executions
-    ExecuteTool,
+    /// Match gen executions
+    ExecuteGen,
     
     /// Match any of multiple patterns
     AnyOf {
@@ -224,7 +224,7 @@ impl PolicySpec {
     /// Normalize an LLM-generated policy spec so it works with the Cedar engine.
     ///
     /// Fixes common LLM mistakes:
-    /// 1. Forces all action types to `Any` (runtime only uses ExecuteTool,
+    /// 1. Forces all action types to `Any` (runtime only uses ExecuteGen,
     ///    so specific types like read_file/write_file never match).
     /// 2. Strips glob syntax from file_matches patterns (`**/*salary*` → `salary`).
     /// 3. Expands `AnyOf` principal patterns into separate per-role policies.
@@ -343,7 +343,7 @@ impl PolicySpec {
 
 /// The set of valid action type strings recognized by the system.
 const VALID_ACTION_TYPES: &[&str] = &[
-    "any", "execute_tool", "read_file", "write_file", "invoke_agent",
+    "any", "execute_gen", "read_file", "write_file", "invoke_agent",
 ];
 
 impl PolicySpec {
@@ -401,7 +401,7 @@ impl PolicySpec {
                                     {
                                         "type": "object",
                                         "properties": {
-                                            "type": { "type": "string", "enum": ["execute_tool", "read_file", "write_file", "invoke_agent"] }
+                                            "type": { "type": "string", "enum": ["execute_gen", "read_file", "write_file", "invoke_agent"] }
                                         },
                                         "required": ["type"]
                                     }
@@ -484,7 +484,7 @@ impl PolicySpec {
             | ActionPattern::ReadFile
             | ActionPattern::WriteFile
             | ActionPattern::InvokeAgent
-            | ActionPattern::ExecuteTool => Ok(()),
+            | ActionPattern::ExecuteGen => Ok(()),
             ActionPattern::ActionType { action } => {
                 if VALID_ACTION_TYPES.contains(&action.as_str()) {
                     Ok(())

@@ -153,8 +153,8 @@ pub enum Expr {
     Ask(Prompt),
     /// `say "message"` — print message to user, returns Unit
     Say(Prompt),
-    /// `tool "description" [as "name" | as var]`
-    Tool { prompt: Prompt, principal: Option<PrincipalRef> },
+    /// `gen "description" [as "name" | as var]`
+    Gen { prompt: Prompt, principal: Option<PrincipalRef> },
     /// `agent "instruction" [as "name" | as var]`
     Agent { prompt: Prompt, principal: Option<PrincipalRef> },
 

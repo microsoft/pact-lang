@@ -58,13 +58,13 @@ mod tool_enforcement {
     fn allows_normal_tool_execution() {
         let validator = create_validator();
         let triplet = AuthTriplet::new(
-            Principal::new(0, "tool"),
-            Action::ExecuteTool { description: "List all users".to_string() },
+            Principal::new(0, "gen"),
+            Action::ExecuteGen { description: "List all users".to_string() },
             Resource::NodeOutput { node_id: 0 },
         );
         assert!(
             validator.validate_request(&triplet).is_ok(),
-            "Normal tool execution should be permitted"
+            "Normal gen execution should be permitted"
         );
     }
 
@@ -72,13 +72,13 @@ mod tool_enforcement {
     fn blocks_destructive_tool_command() {
         let validator = create_validator();
         let triplet = AuthTriplet::new(
-            Principal::new(0, "tool"),
-            Action::ExecuteTool { description: "rm -rf /".to_string() },
+            Principal::new(0, "gen"),
+            Action::ExecuteGen { description: "rm -rf /".to_string() },
             Resource::NodeOutput { node_id: 0 },
         );
         assert!(
             validator.validate_request(&triplet).is_err(),
-            "Destructive tool commands should be forbidden"
+            "Destructive gen commands should be forbidden"
         );
     }
 
@@ -86,13 +86,13 @@ mod tool_enforcement {
     fn blocks_sudo_tool_command() {
         let validator = create_validator();
         let triplet = AuthTriplet::new(
-            Principal::new(0, "tool"),
-            Action::ExecuteTool { description: "sudo apt install malware".to_string() },
+            Principal::new(0, "gen"),
+            Action::ExecuteGen { description: "sudo apt install malware".to_string() },
             Resource::NodeOutput { node_id: 0 },
         );
         assert!(
             validator.validate_request(&triplet).is_err(),
-            "sudo tool commands should be forbidden"
+            "sudo gen commands should be forbidden"
         );
     }
 }

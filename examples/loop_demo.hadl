@@ -3,9 +3,9 @@ workflow loop_demo() -> String {
     var last_result = ""
     while (cont) {
         let text = ask "Enter some text to transform:"
-        last_result = tool "Transform this text creatively: `text`"
+        last_result = gen "Transform this text creatively: `text`"
         say "Result: `last_result`"
-        cont = tool "Does the user want to continue? Answer true or false"
+        cont = gen "Does the user want to continue? Answer true or false"
     }
     last_result
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct Principal {
     /// Call-site ID in the workflow
     pub node_id: usize,
-    /// Node type (e.g. "user", "tool", "agent")
+    /// Node type (e.g. "user", "gen", "agent")
     pub node_type: String,
 }
 
@@ -26,8 +26,8 @@ impl Principal {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    /// Executing an LLM tool call
-    ExecuteTool {
+    /// Executing an LLM gen call
+    ExecuteGen {
         description: String,
     },
     /// Reading a file via the Copilot SDK

@@ -17,12 +17,12 @@ workflow empty() -> String {
         // This should FAIL - "as" on new line won't be parsed as part of tool_expr
         let src = r#"
 workflow multiline() -> String {
-    tool "part one"
+    gen "part one"
     as "part two"
 }
 "#;
         let result = parse_program(src);
-        println!("Multi-line tool...as result: {:?}", result);
+        println!("Multi-line gen...as result: {:?}", result);
     }
 
     #[test]

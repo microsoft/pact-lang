@@ -10,11 +10,11 @@
       "resource": { "type": "any" }
     },
     {
-      "id": "forbid-tool-destructive-commands",
-      "description": "Prevent destructive tool commands",
+      "id": "forbid-gen-destructive-commands",
+      "description": "Prevent destructive gen commands",
       "effect": "forbid",
-      "principal": { "type": "role", "name": "tool" },
-      "action": { "type": "execute_tool" },
+      "principal": { "type": "role", "name": "gen" },
+      "action": { "type": "execute_gen" },
       "resource": { "type": "any" },
       "conditions": [
         {

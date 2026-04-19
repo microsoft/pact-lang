@@ -30,7 +30,7 @@ pub struct DashboardState {
     line_offsets: Vec<usize>,
     /// Train of thought / reasoning text (streaming).
     reasoning: String,
-    /// Current tool/agent description being executed.
+    /// Current gen/agent description being executed.
     current_tool: Option<String>,
     /// User prompt waiting for input.
     prompt: Option<String>,
@@ -113,11 +113,11 @@ impl DashboardState {
             RuntimeEvent::Say(msg) => {
                 self.reasoning = msg;
             }
-            RuntimeEvent::ToolExecuting(desc) => {
+            RuntimeEvent::GenExecuting(desc) => {
                 self.current_tool = Some(desc.clone());
-                self.reasoning = format!("Calling tool...\n\n{desc}");
+                self.reasoning = format!("Calling gen...\n\n{desc}");
             }
-            RuntimeEvent::ToolComplete(val) => {
+            RuntimeEvent::GenComplete(val) => {
                 self.reasoning = format!("{val}");
                 self.current_tool = None;
             }

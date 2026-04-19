@@ -1,6 +1,6 @@
 # HADL — Hierarchical Agent Dataflow Language
 
-A typed DSL for agentic programs. Programs are `.hadl` files interpreted by a tree-walking AST interpreter with LLM tool calls via [copilot-sdk-rust](https://github.com/copilot-community-sdk/copilot-sdk-rust).
+A typed DSL for agentic programs. Programs are `.hadl` files interpreted by a tree-walking AST interpreter with LLM gen calls via [copilot-sdk-rust](https://github.com/copilot-community-sdk/copilot-sdk-rust).
 
 ## Quick Start
 
@@ -19,7 +19,7 @@ hadl examples/hello.hadl --copilot  # Run with real LLM calls
 type Person = { name: String, age: Number }   // stored as Schema + JS constructor
 
 workflow greet(name: String) -> String {
-    let greeting: String = tool "Generate a greeting for `name`"
+    let greeting: String = gen "Generate a greeting for `name`"
     say "Here you go: `greeting`"
 }
 ```
@@ -33,15 +33,15 @@ Four ways to interact with users and LLMs:
 ```hadl
 let name = ask "What is your name?"                      // Human input
 say "Hello, `name`!"                                     // Output to user (non-blocking)
-let result: String = tool "Summarize: `text`"            // LLM tool call
-let analysis: String = tool "Classify: `data`" as "analyst"  // Named principal
+let result: String = gen "Summarize: `text`"            // LLM gen call
+let analysis: String = gen "Classify: `data`" as "analyst"  // Named principal
 ```
 
 ### Control Flow
 
 ```hadl
-if (x == "yes") { tool "proceed" } else { tool "cancel" }
-while (active) { active = tool "check status" }
+if (x == "yes") { gen "proceed" } else { gen "cancel" }
+while (active) { active = gen "check status" }
 for item in items { say "Processing `item`" }
 ```
 
@@ -75,8 +75,8 @@ Schemas generated at runtime become concrete types. The interpreter re-typecheck
 ```hadl
 @retries 3
 
-let schema: Schema = tool "Generate a user schema with name and email"
-let person: schema = tool "Generate a user named Alice"
+let schema: Schema = gen "Generate a user schema with name and email"
+let person: schema = gen "Generate a user named Alice"
 say "Name: `person.name`"   // JS field access, validated against generated schema
 ```
 
@@ -85,19 +85,19 @@ say "Name: `person.name`"   // JS field access, validated against generated sche
 Workflows are values with arrow types. `eval` calls a generated workflow:
 
 ```hadl
-let scorer: (String -> Number) = tool "Create a scoring workflow"
+let scorer: (String -> Number) = gen "Create a scoring workflow"
 let score: Number = eval scorer("item description")
 ```
 
 ### Policy Enforcement
 
-Cedar-based authorization with principal-scoped tool calls:
+Cedar-based authorization with principal-scoped gen calls:
 
 ```hadl
 @policy "policy.json"
 
-let public: String = tool "Query public stats" as "analyst"
-let secret: String = tool "Query salary data" as "analyst"   // BLOCKED by policy
+let public: String = gen "Query public stats" as "analyst"
+let secret: String = gen "Query salary data" as "analyst"   // BLOCKED by policy
 ```
 
 ## Examples
@@ -114,7 +114,7 @@ hadl examples/policy_demo.hadl --arg file_path="/src/main.rs"  # Typed parameter
 
 | Example | Feature Exercised |
 |---------|-------------------|
-| `hello.hadl` | Basic workflow — user + tool + interpolation |
+| `hello.hadl` | Basic workflow — ask + gen + interpolation |
 | `schema.hadl` | Mutable vars, while loop, Schema type |
 | `booking.hadl` | **Gradual schema typing** + `@retries` self-healing |
 | `car_advisor.hadl` | **Workflow generation** + `eval` |
@@ -156,7 +156,7 @@ Options:
 ```
 .hadl file → pest parser → AST → type checker → interpreter
                                                     ├─ user prompts (stdin/TUI)
-                                                    ├─ tool/agent calls (Copilot SDK)
+                                                    ├─ gen/agent calls (Copilot SDK)
                                                     ├─ js expressions (boa_engine)
                                                     └─ policy checks (Cedar)
 ```

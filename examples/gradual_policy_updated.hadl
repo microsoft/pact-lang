@@ -21,7 +21,7 @@
 workflow staged_enforcement() -> String {
     // Stage 1: Generate and enforce basic restrictions.
     // Policy is created before the user declares their role.
-    let basic_rules: Policy = tool "Generate an access-control policy for a data query system. Admins have full access to all data and files. Analysts and auditors are restricted from accessing any salary-related files. Deny access by default for unknown roles."
+    let basic_rules: Policy = gen "Generate an access-control policy for a data query system. Admins have full access to all data and files. Analysts and auditors are restricted from accessing any salary-related files. Deny access by default for unknown roles."
 
     enforce basic_rules
 
@@ -29,17 +29,17 @@ workflow staged_enforcement() -> String {
     let role = ask "What is your role? (analyst / auditor / admin)"
 
     // These calls are checked against basic_rules:
-    let usage_data: String = tool "Read the contents of usage.txt" as role
+    let usage_data: String = gen "Read the contents of usage.txt" as role
     say "Usage data: `usage_data`"
 
     // Stage 2: Generate additional restrictions (appended to existing)
-    let hr_rules: Policy = tool "Generate additional access restrictions. Analysts and auditors must also be blocked from accessing HR records. Deny access by default."
+    let hr_rules: Policy = gen "Generate additional access restrictions. Analysts and auditors must also be blocked from accessing HR records. Deny access by default."
 
     enforce hr_rules
 
     // After second enforce, both basic_rules AND hr_rules are active.
     // Analyst is now blocked from both salaries AND HR data.
-    let hr_data: String = tool "Read the contents of hr_records.txt" as role
+    let hr_data: String = gen "Read the contents of hr_records.txt" as role
     say "HR data: `hr_data`"
 
     "done"

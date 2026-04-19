@@ -48,8 +48,8 @@ impl UserComm for StdinComm {
         match &event {
             RuntimeEvent::UserPrompt(msg) => eprint!("{msg}\n> "),
             RuntimeEvent::Say(msg) => println!("{msg}"),
-            RuntimeEvent::ToolExecuting(desc) => eprintln!("[tool] {desc}"),
-            RuntimeEvent::ToolComplete(val) => eprintln!("[done] {val}"),
+            RuntimeEvent::GenExecuting(desc) => eprintln!("[gen] {desc}"),
+            RuntimeEvent::GenComplete(val) => eprintln!("[done] {val}"),
             RuntimeEvent::Error(err) => eprintln!("[error] {err}"),
             RuntimeEvent::Completed(val) => eprintln!("[completed] {val}"),
             _ => {}

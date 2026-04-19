@@ -235,7 +235,7 @@ fn build_expr_atom(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
         Rule::js_expr => build_js_expr(inner),
         Rule::ask_expr => build_ask_expr(inner),
         Rule::say_expr => build_say_expr(inner),
-        Rule::tool_expr => build_tool_expr(inner),
+        Rule::gen_expr => build_gen_expr(inner),
         Rule::agent_expr => build_agent_expr(inner),
         Rule::paren_expr => build_expr(first_inner(inner)?),
         Rule::string_lit => {
@@ -356,16 +356,16 @@ fn build_say_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     Ok(Expr::Say(prompt))
 }
 
-fn build_tool_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
+fn build_gen_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
     let mut inner = pair.into_inner();
-    let str_pair = next_pair(&mut inner, "tool prompt")?;
+    let str_pair = next_pair(&mut inner, "gen prompt")?;
     let prompt = Prompt::Lit(build_string(str_pair)?);
     let principal = if let Some(as_pair) = inner.next() {
         Some(build_principal_ref(as_pair)?)
     } else {
         None
     };
-    Ok(Expr::Tool { prompt, principal })
+    Ok(Expr::Gen { prompt, principal })
 }
 
 fn build_agent_expr(pair: pest::iterators::Pair<Rule>) -> Result<Expr, String> {
@@ -691,7 +691,7 @@ workflow f() -> Number {
     fn parse_tool_with_principal() {
         let src = r#"
 workflow demo() -> String {
-    let result: String = tool "Query data" as "admin"
+    let result: String = gen "Query data" as "admin"
     result
 }
 "#;
@@ -705,7 +705,7 @@ workflow demo() -> String {
 workflow demo() -> String {
     var x: Bool = true
     while (x == true) {
-        x = tool "check"
+        x = gen "check"
     }
     if (x == false) {
         ask "done"
@@ -1001,7 +1001,7 @@ workflow nested_if() -> String {
 workflow wloop() -> String {
     var x = "start"
     while (x != "done") {
-        x = tool "check status"
+        x = gen "check status"
     }
     x
 }
@@ -1358,7 +1358,7 @@ workflow bad3() -> Number {
     fn parse_enforce_expr() {
         let src = r#"
 workflow demo() -> String {
-    let rules: Policy = tool "generate policy"
+    let rules: Policy = gen "generate policy"
     enforce rules
     "done"
 }

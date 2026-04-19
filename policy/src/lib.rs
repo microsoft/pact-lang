@@ -2,7 +2,7 @@
 //!
 //! This crate provides runtime authorization checking for HADL workflows.
 //! It validates (Principal, Action, Resource) triplets against policies
-//! before allowing tool execution, using the Cedar policy engine.
+//! before allowing gen execution, using the Cedar policy engine.
 
 mod triplet;
 mod policy_spec;

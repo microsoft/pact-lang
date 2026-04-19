@@ -11,10 +11,10 @@ workflow catalog() -> String {
     let genre = ask "What genre should the catalog cover?"
 
     // Generate a schema for books
-    let book_schema: Schema = tool "Generate a JSON Schema for a library book with fields: title (string), author (string), year (integer), genre (string)"
+    let book_schema: Schema = gen "Generate a JSON Schema for a library book with fields: title (string), author (string), year (integer), genre (string)"
 
     // Generate an array of books conforming to the schema
-    let books: Schema = tool "Generate 3 sample `genre` books"
+    let books: Schema = gen "Generate 3 sample `genre` books"
 
     // Iterate and display — field access validated against generated schema
     for book in books {

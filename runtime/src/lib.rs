@@ -66,7 +66,7 @@ pub struct Interpreter<C: UserComm> {
     schema_dirty: bool,
     /// Cedar policy validator — mutable so gradual policies can update it.
     policy_validator: Option<CedarValidator>,
-    /// When set, the next tool call will use this JSON schema via the SDK's
+    /// When set, the next gen call will use this JSON schema via the SDK's
     /// `parameters_schema` instead of relying on prompt-embedded schemas.
     pending_tool_schema: Option<JsonValue>,
 }
@@ -169,11 +169,11 @@ impl<C: UserComm> Interpreter<C> {
                 // Record provenance BEFORE binding (to get correct dependency tracking)
                 let prov_entry = provenance::record(value, &self.env);
 
-                // When the target type is Policy and the value is a tool call,
+                // When the target type is Policy and the value is a gen call,
                 // inject the PolicySpec JSON schema via the SDK so the LLM
                 // knows the expected output structure without prompt-embedding.
                 if matches!(ty, Some(Type::Policy)) {
-                    if matches!(value.as_ref(), Expr::Tool { .. }) {
+                    if matches!(value.as_ref(), Expr::Gen { .. }) {
                         self.pending_tool_schema = Some(policy::PolicySpec::json_schema());
                     }
                 }
@@ -323,12 +323,12 @@ impl<C: UserComm> Interpreter<C> {
                 self.emit(RuntimeEvent::Say(msg));
                 Ok(JsonValue::Null)
             }
-            Expr::Tool { prompt, principal } => {
-                self.emit_expr_started(prompt, "tool");
+            Expr::Gen { prompt, principal } => {
+                self.emit_expr_started(prompt, "gen");
                 let desc = self.eval_prompt(prompt).await?;
-                let name = self.resolve_principal(principal, "tool")?;
+                let name = self.resolve_principal(principal, "gen")?;
                 self.check_policy(&name, &desc)?;
-                self.emit(RuntimeEvent::ToolExecuting(desc.clone()));
+                self.emit(RuntimeEvent::GenExecuting(desc.clone()));
                 let schema = self.pending_tool_schema.take();
                 let result = if let Some(client) = &self.ctx.copilot_client {
                     if let Some(schema) = &schema {
@@ -339,9 +339,9 @@ impl<C: UserComm> Interpreter<C> {
                             .map_err(InterpreterError::CopilotError)?
                     }
                 } else {
-                    JsonValue::String(format!("[tool result for: {desc}]"))
+                    JsonValue::String(format!("[gen result for: {desc}]"))
                 };
-                self.emit(RuntimeEvent::ToolComplete(Value::new(result.clone())));
+                self.emit(RuntimeEvent::GenComplete(Value::new(result.clone())));
                 Ok(result)
             }
             Expr::Agent { prompt, principal } => {
@@ -349,14 +349,14 @@ impl<C: UserComm> Interpreter<C> {
                 let instruction = self.eval_prompt(prompt).await?;
                 let name = self.resolve_principal(principal, "agent")?;
                 self.check_policy(&name, &instruction)?;
-                self.emit(RuntimeEvent::ToolExecuting(instruction.clone()));
+                self.emit(RuntimeEvent::GenExecuting(instruction.clone()));
                 let result = if let Some(client) = &self.ctx.copilot_client {
                     client.agent_call(&instruction).await
                         .map_err(InterpreterError::CopilotError)?
                 } else {
                     JsonValue::String(format!("[agent result for: {instruction}]"))
                 };
-                self.emit(RuntimeEvent::ToolComplete(Value::new(result.clone())));
+                self.emit(RuntimeEvent::GenComplete(Value::new(result.clone())));
                 Ok(result)
             }
 
@@ -489,7 +489,7 @@ impl<C: UserComm> Interpreter<C> {
     // Policy enforcement
     // -----------------------------------------------------------------------
 
-    /// Check Cedar policy before executing a tool or agent call.
+    /// Check Cedar policy before executing a gen or agent call.
     /// No-op if no policy validator is configured.
     pub(crate) fn check_policy(&mut self, principal_name: &str, description: &str) -> Result<(), InterpreterError> {
         if let Some(validator) = &self.policy_validator {
@@ -503,7 +503,7 @@ impl<C: UserComm> Interpreter<C> {
                 )
             } else {
                 (
-                    Action::ExecuteTool { description: description.to_string() },
+                    Action::ExecuteGen { description: description.to_string() },
                     Resource::NodeOutput { node_id: call_id },
                 )
             };
@@ -665,7 +665,7 @@ impl<C: UserComm> Interpreter<C> {
 
     fn collect_as_clauses_expr<'a>(expr: &'a Expr, refs: &mut Vec<&'a PrincipalRef>) {
         match expr {
-            Expr::Tool { principal: Some(p), .. } | Expr::Agent { principal: Some(p), .. } => {
+            Expr::Gen { principal: Some(p), .. } | Expr::Agent { principal: Some(p), .. } => {
                 refs.push(p);
             }
             Expr::Seq(exprs) => {
@@ -744,7 +744,7 @@ impl<C: UserComm> Interpreter<C> {
     // Self-healing policy errors
     // -----------------------------------------------------------------------
 
-    /// Retry the tool call that produced a Policy value when Cedar compilation fails.
+    /// Retry the gen call that produced a Policy value when Cedar compilation fails.
     async fn heal_policy_error(
         &mut self,
         policy_var: &str,
@@ -848,10 +848,10 @@ impl<C: UserComm> Interpreter<C> {
     // Self-healing schema errors
     // -----------------------------------------------------------------------
 
-    /// Attempt to heal a schema type error by retrying causal tool calls
+    /// Attempt to heal a schema type error by retrying causal gen calls
     /// with the type error attached as feedback.
     ///
-    /// Tries each tool call in the causal chain (most proximate first),
+    /// Tries each gen call in the causal chain (most proximate first),
     /// up to MAX_SCHEMA_RETRIES attempts per variable.
     async fn heal_schema_error(
         &mut self,
@@ -863,7 +863,7 @@ impl<C: UserComm> Interpreter<C> {
         let max_retries = self.max_retries;
         let err_msg = original_err.to_string();
 
-        // Get the causal chain of tool calls that contributed to this schema
+        // Get the causal chain of gen calls that contributed to this schema
         let chain = self.env.causal_chain(schema_var);
         if chain.is_empty() {
             return Err(InterpreterError::SchemaTypeError(err_msg));
@@ -887,7 +887,7 @@ impl<C: UserComm> Interpreter<C> {
                     format!("retrying `{}` (attempt {}/{})", cause_var, attempt, max_retries)
                 ));
 
-                // Re-invoke the tool call
+                // Re-invoke the gen call
                 let new_val = if let Some(client) = &self.ctx.copilot_client {
                     let (interpolated, _) = interpolation::interpolate_tracking(&retry_prompt, &self.env);
                     client.tool_call(&interpolated).await

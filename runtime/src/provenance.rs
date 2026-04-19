@@ -1,6 +1,6 @@
-//! Provenance tracking for tool/agent call results.
+//! Provenance tracking for gen/agent call results.
 //!
-//! Records which tool or agent produced each variable and what dependencies
+//! Records which gen or agent produced each variable and what dependencies
 //! (via `{var}` interpolation) were used in the prompt, enabling causal-chain
 //! queries for self-healing schema retry logic.
 
@@ -8,18 +8,18 @@ use syntax::{Expr, PrincipalRef, Prompt};
 
 use crate::interpolation::{self, VarLookup};
 
-/// Provenance of a tool-generated value.
+/// Provenance of a gen-generated value.
 #[derive(Debug, Clone)]
 pub struct ToolProvenance {
-    /// The original prompt sent to the tool.
+    /// The original prompt sent to the gen.
     pub prompt: String,
-    /// The principal (tool name / agent name).
+    /// The principal (gen name / agent name).
     pub principal: Option<String>,
     /// Variables referenced in the prompt via `{var}` interpolation.
     pub depends_on: Vec<String>,
 }
 
-/// Build provenance when a tool/agent call result is bound to a variable.
+/// Build provenance when a gen/agent call result is bound to a variable.
 ///
 /// If `value_expr` is a `Tool` or `Agent` expression, returns the provenance
 /// entry with the prompt text, principal, and referenced variables.
@@ -29,7 +29,7 @@ pub fn record(
     env: &impl VarLookup,
 ) -> Option<ToolProvenance> {
     let (prompt_node, principal_ref) = match value_expr {
-        Expr::Tool { prompt, principal } => (Some(prompt), principal.as_ref()),
+        Expr::Gen { prompt, principal } => (Some(prompt), principal.as_ref()),
         Expr::Agent { prompt, principal } => (Some(prompt), principal.as_ref()),
         _ => return None,
     };
@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn record_tool_expr() {
         let env = empty_env();
-        let expr = Expr::Tool {
+        let expr = Expr::Gen {
             prompt: Prompt::Lit(syntax::LitStr {
                 value: "summarize {doc}".to_string(),
                 span: syntax::Span { start: 0, end: 15 },

@@ -109,14 +109,14 @@ impl PolicyValidator {
             ActionPattern::ActionType { action: action_type } => match (action, action_type.as_str()) {
                 (Action::ReadFile { .. }, "read_file") => true,
                 (Action::WriteFile { .. }, "write_file") => true,
-                (Action::ExecuteTool { .. }, "execute_tool") => true,
+                (Action::ExecuteGen { .. }, "execute_gen") => true,
                 (Action::InvokeAgent { .. }, "invoke_agent") => true,
                 _ => false,
             },
             ActionPattern::ReadFile => matches!(action, Action::ReadFile { .. }),
             ActionPattern::WriteFile => matches!(action, Action::WriteFile { .. }),
             ActionPattern::InvokeAgent => matches!(action, Action::InvokeAgent { .. }),
-            ActionPattern::ExecuteTool => matches!(action, Action::ExecuteTool { .. }),
+            ActionPattern::ExecuteGen => matches!(action, Action::ExecuteGen { .. }),
             ActionPattern::AnyOf { patterns } => {
                 patterns.iter().any(|p| self.matches_action(action, p))
             }
@@ -164,7 +164,7 @@ impl PolicyValidator {
                             command.contains(pattern)
                         }
                     }
-                    Action::ExecuteTool { description } => {
+                    Action::ExecuteGen { description } => {
                         if let Ok(glob_pattern) = Pattern::new(pattern) {
                             glob_pattern.matches(description)
                         } else {

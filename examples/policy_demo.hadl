@@ -1,5 +1,5 @@
 type Analysis = Schema
 
 workflow analyze(file_path: String) -> Analysis {
-    tool "Analyze file at `file_path`: report filename, line count, and summary"
+    gen "Analyze file at `file_path`: report filename, line count, and summary"
 }

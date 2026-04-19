@@ -108,8 +108,8 @@ pub enum TypeError {
         span: Span,
     },
 
-    #[error("tool calls require a type annotation (e.g., `let x: String = tool \"...\"`")]
-    ToolRequiresAnnotation {
+    #[error("gen calls require a type annotation (e.g., `let x: String = gen \"...\"`")]
+    GenRequiresAnnotation {
         span: Span,
     },
 }
@@ -210,7 +210,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             let val_ty = if let Some(ann) = ty {
                 let ann = resolve(env, ann)?;
                 // Checking mode: check value against annotation.
-                // Tool prompts are oracles — they can return any declared type.
+                // Gen prompts are oracles — they can return any declared type.
                 if !is_oracle(value) {
                     check(env, value, &ann)?;
                 }
@@ -243,7 +243,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
         // --- Prompts ---
         // Ask and agent always return String.
         // Say returns Unit (print-like, non-blocking).
-        // Tool is an oracle — it requires a type annotation.
+        // Gen is an oracle — it requires a type annotation.
         Expr::Ask(prompt) | Expr::Agent { prompt, .. } => {
             let _ = prompt; // prompts are plain strings now
             Ok(Type::String)
@@ -252,16 +252,16 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
             let _ = prompt;
             Ok(Type::Unit)
         }
-        Expr::Tool { prompt, .. } => {
-            Err(TypeError::ToolRequiresAnnotation {
+        Expr::Gen { prompt, .. } => {
+            Err(TypeError::GenRequiresAnnotation {
                 span: match prompt {
                     Prompt::Lit(lit) => lit.span,
                 },
             })
         }
 
-        // --- Js interop: oracle — requires type annotation, just like tool ---
-        Expr::Js(js) => Err(TypeError::ToolRequiresAnnotation {
+        // --- Js interop: oracle — requires type annotation, just like gen ---
+        Expr::Js(js) => Err(TypeError::GenRequiresAnnotation {
             span: js.span,
         }),
 
@@ -296,7 +296,7 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
 
         // --- If ---
         Expr::If { cond, then_body, else_body } => {
-            // Bidirectional: check condition against Bool (enables `if (tool "...") { }`)
+            // Bidirectional: check condition against Bool (enables `if (gen "...") { }`)
             check(env, cond, &Type::Bool)?;
             match else_body {
                 Some(else_expr) => {
@@ -378,11 +378,11 @@ pub fn infer(env: &mut TypeEnv, expr: &Expr) -> Result<Type, TypeError> {
 /// Check an expression against an expected type: `Γ ⊢ e ⇐ T`.
 ///
 /// Bidirectional: first try to synthesize, then check subtyping (subsumption).
-/// Special cases: tool oracle, if/while propagation.
+/// Special cases: gen oracle, if/while propagation.
 pub fn check(env: &mut TypeEnv, expr: &Expr, expected: &Type) -> Result<(), TypeError> {
     let expected = resolve(env, expected)?;
 
-    // Oracle rule: tool prompts can produce any type when checked.
+    // Oracle rule: gen prompts can produce any type when checked.
     if is_oracle(expr) {
         return Ok(());
     }
@@ -537,10 +537,10 @@ fn workflow_type(params: &[Param], ret: &Type) -> Type {
     })
 }
 
-/// Is this expression a tool prompt (oracle — can return any checked type)?
-/// Only `tool` is an oracle. `user` and `agent` always return String.
+/// Is this expression a gen prompt (oracle — can return any checked type)?
+/// Only `gen` is an oracle. `user` and `agent` always return String.
 fn is_oracle(expr: &Expr) -> bool {
-    matches!(expr, Expr::Tool { .. } | Expr::Js(..))
+    matches!(expr, Expr::Gen { .. } | Expr::Js(..))
 }
 
 /// Extract a representative span from an expression (best-effort).

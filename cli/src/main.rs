@@ -32,7 +32,7 @@ struct Cli {
     #[arg(long)]
     policy: Option<std::path::PathBuf>,
 
-    /// Connect to Copilot SDK for real tool/agent calls
+    /// Connect to Copilot SDK for real gen/agent calls
     #[arg(long)]
     copilot: bool,
 
@@ -193,8 +193,8 @@ fn write_event_log(path: &std::path::Path, events: &[RuntimeEvent]) -> Result<()
         RuntimeEvent::UserPrompt(prompt) => serde_json::json!({"type": "prompt", "message": prompt}),
         RuntimeEvent::UserInput(val) => serde_json::json!({"type": "input", "value": val.inner()}),
         RuntimeEvent::Say(msg) => serde_json::json!({"type": "say", "message": msg}),
-        RuntimeEvent::ToolExecuting(desc) => serde_json::json!({"type": "tool_start", "description": desc}),
-        RuntimeEvent::ToolComplete(val) => serde_json::json!({"type": "tool_done", "value": val.inner()}),
+        RuntimeEvent::GenExecuting(desc) => serde_json::json!({"type": "tool_start", "description": desc}),
+        RuntimeEvent::GenComplete(val) => serde_json::json!({"type": "tool_done", "value": val.inner()}),
         RuntimeEvent::ReasoningDelta(delta) => serde_json::json!({"type": "reasoning_delta", "content": delta}),
         RuntimeEvent::Reasoning(text) => serde_json::json!({"type": "reasoning", "content": text}),
         RuntimeEvent::AssistantDelta(delta) => serde_json::json!({"type": "assistant_delta", "content": delta}),

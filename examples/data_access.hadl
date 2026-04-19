@@ -15,15 +15,15 @@
 
 workflow data_report() -> String {
     // Analyst queries public data — permitted
-    let public_stats: String = tool "Query public website usage statistics" as "analyst"
+    let public_stats: String = gen "Query public website usage statistics" as "analyst"
     say "Public stats: `public_stats`"
 
     // Auditor queries financials — permitted (auditor has access)
-    let financials: String = tool "Query quarterly revenue and financial summary" as "auditor"
+    let financials: String = gen "Query quarterly revenue and financial summary" as "auditor"
     say "Financial summary: `financials`"
 
     // Analyst tries to access salary data — BLOCKED by policy
-    let salaries: String = tool "Query employee salary database" as "analyst"
+    let salaries: String = gen "Query employee salary database" as "analyst"
     say "Salaries: `salaries`"
 
     "Report complete"

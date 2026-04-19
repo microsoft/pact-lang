@@ -1,6 +1,6 @@
 workflow parallel_demo() -> Number {
     let x = ask "Enter a number:"
-    let doubled: Number = tool "Compute `x` * 2"
-    let shifted: Number = tool "Compute `x` + 10"
-    tool "Compute `doubled` + `shifted`"
+    let doubled: Number = gen "Compute `x` * 2"
+    let shifted: Number = gen "Compute `x` + 10"
+    gen "Compute `doubled` + `shifted`"
 }

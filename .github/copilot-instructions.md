@@ -70,7 +70,7 @@ The CLI reads `.hadl` files, parses them with the pest PEG grammar into a `synta
 - **`syntax/src/pest_parse.rs`** — `parse_program()`: pest grammar → AST builder functions
 - **`syntax/src/check.rs`** — `TypeEnv`, `TypeError`, `infer`/`check`/`subtype`/`check_program`; also exposes `check_expr`/`infer_expr` for gradual re-typechecking
 - **`runtime/src/lib.rs`** — `Interpreter`, `InterpreterContext`, `InputProvider` trait, `eval_js()` for boa_engine JS evaluation
-- **`runtime/src/copilot.rs`** — `CopilotClient` wrapping the Copilot SDK for tool/agent calls
+- **`runtime/src/copilot.rs`** — `CopilotClient` wrapping the Copilot SDK for gen/agent calls
 - **`cli/src/main.rs`** — CLI entry: parse `.hadl` file, resolve `@policy` pragma, build context, run interpreter
 
 ### Runtime Execution Model
@@ -88,9 +88,9 @@ InterpreterContext {
 The `Interpreter` evaluates expressions recursively:
 - **`ask "prompt"`** → calls `UserComm::recv()`, emits `UserPrompt`/`UserInput` events, returns `String`
 - **`say "message"`** → emits `RuntimeEvent::Say(message)`, returns `()` (non-blocking)
-- **`tool "prompt"`** → calls `CopilotClient::tool_call()`, emits `ToolExecuting`/`ToolComplete` events
+- **`gen "prompt"`** → calls `CopilotClient::tool_call()` (SDK boundary), emits `GenExecuting`/`GenComplete` events
 - **`agent "prompt"`** → calls `CopilotClient::agent_call()`
-- Before tool/agent calls, `check_policy()` validates against Cedar policies if configured
+- Before gen/agent calls, `check_policy()` validates against Cedar policies if configured
 - All values are `serde_json::Value` at runtime
 
 ### Key Types (types/ crate)
@@ -98,7 +98,7 @@ The `Interpreter` evaluates expressions recursively:
 - **`SchemaType`** — JSON Schema ADT with subtyping via `PartialOrd`
 - **`Value`** — newtype over `serde_json::Value` with schema validation
 - **`HasSchema`** trait — `validate()` + `infer()` for schema-aware types
-- **`RuntimeEvent`** — event enum for dashboard communication (Started, UserPrompt, ToolExecuting, Completed, etc.)
+- **`RuntimeEvent`** — event enum for dashboard communication (Started, UserPrompt, GenExecuting, Completed, etc.)
 - **`RuntimeError`** / **`ValidationError`** — error types deriving `thiserror::Error`
 
 ## Key Conventions
@@ -117,16 +117,16 @@ The `Interpreter` evaluates expressions recursively:
 - `js <code>` captures everything until newline or `;`; code is evaluated by boa_engine at runtime
 - `js { ... }` multi-line JS block: code between braces is evaluated as a single JS program
 - `eval wf(args)` evaluates a workflow value (first-class workflow with arrow type)
-- `tool`/`agent` expressions support `as "principal"` clause for Cedar policy enforcement
+- `gen`/`agent` expressions support `as "principal"` clause for Cedar policy enforcement
 - String interpolation: `` `expr` `` evaluates JS expressions inside strings (backtick-only, no curly-brace interpolation)
 
 ### Bidirectional Type Checking (syntax::check module)
 
 - **Two modes**: `infer(env, expr) → Type` (synthesis) and `check(env, expr, expected)` (checking with subsumption)
-- **Tool oracle**: `tool` prompts can return any type when checked (`let x: [Task] = tool "..."`). `ask`/`agent` always return `String`. `say` returns `()`.
-- **Tool requires annotation**: `let x = tool "..."` is a type error — tool bindings must have a type annotation (e.g., `let x: String = tool "..."`)
-- **Gradual schema typing**: `let schema: Schema = tool "..."` produces a schema; `let x: schema = tool "..."` type-checks `x` against the generated schema at runtime
-- **Bidirectional conditions**: `if (tool "done?") { }` checks tool against `Bool`
+- **Gen oracle**: `gen` prompts can return any type when checked (`let x: [Task] = gen "..."`). `ask`/`agent` always return `String`. `say` returns `()`.
+- **Gen requires annotation**: `let x = gen "..."` is a type error — gen bindings must have a type annotation (e.g., `let x: String = gen "..."`)
+- **Gradual schema typing**: `let schema: Schema = gen "..."` produces a schema; `let x: schema = gen "..."` type-checks `x` against the generated schema at runtime
+- **Bidirectional conditions**: `if (gen "done?") { }` checks gen against `Bool`
 - **Record subtyping**: width (`{a,b} ≤ {a}`), depth (covariant fields), permutation (field order irrelevant — set-of-fields)
 - **Array/Async covariance**, arrow contravariance in arg / covariance in return
 - **Deep type resolution**: `Named("Foo")` is recursively expanded through type declarations
@@ -159,7 +159,7 @@ File-level directives that appear before declarations:
 - `@policy "path/to/policy.json"` — loads a Cedar policy file for runtime authorization
   - Path is resolved relative to the `.hadl` file's directory
   - CLI `--policy` flag overrides the pragma if both are specified
-  - Policy is used by `check_policy()` before every tool/agent call
+  - Policy is used by `check_policy()` before every gen/agent call
 - `@retries N` — sets the maximum number of self-healing retries for gradual schema typing errors (default: 3)
 
 ```hadl
@@ -167,7 +167,7 @@ File-level directives that appear before declarations:
 @retries 5
 
 workflow demo() -> String {
-    let result: String = tool "Query data" as "db_admin"
+    let result: String = gen "Query data" as "db_admin"
     result
 }
 ```

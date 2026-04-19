@@ -179,18 +179,18 @@ fn user_prompt_infers_string() {
 #[test]
 fn tool_oracle_in_return_position() {
     // Tool as oracle: checked against workflow return type String.
-    ok(r#"workflow f() -> String { tool "do it" }"#);
+    ok(r#"workflow f() -> String { gen "do it" }"#);
 }
 
 #[test]
 fn tool_requires_annotation() {
-    // Unannotated tool binding is a type error.
+    // Unannotated gen binding is a type error.
     err(r#"
         workflow f() -> String {
-            let x = tool "do it"
+            let x = gen "do it"
             x
         }
-    "#, "tool calls require a type annotation");
+    "#, "gen calls require a type annotation");
 }
 
 #[test]
@@ -200,10 +200,10 @@ fn agent_prompt_infers_string() {
 
 #[test]
 fn tool_in_condition() {
-    // Tool as oracle: `if (tool "...") { }` checks tool against Bool.
+    // Tool as oracle: `if (gen "...") { }` checks gen against Bool.
     ok(r#"
         workflow f() -> String {
-            if (tool "is it sunny?") {
+            if (gen "is it sunny?") {
                 "yes"
             } else {
                 "no"
@@ -216,8 +216,8 @@ fn tool_in_condition() {
 fn tool_in_while_condition() {
     ok(r#"
         workflow f() -> () {
-            while (tool "should I continue?") {
-                tool "do work"
+            while (gen "should I continue?") {
+                gen "do work"
             }
         }
     "#);
@@ -228,9 +228,9 @@ fn tool_assign_to_typed_var() {
     // Tool oracle via assignment to a mutable variable with known type.
     ok(r#"
         workflow f() -> () {
-            var done: Bool = tool "are we done?"
+            var done: Bool = gen "are we done?"
             while (done == false) {
-                done = tool "are we done now?"
+                done = gen "are we done now?"
             }
         }
     "#);
@@ -313,7 +313,7 @@ fn workflow_body_matches_return() {
 fn workflow_params_in_scope() {
     ok(r#"
         workflow greet(name: String) -> String {
-            tool "hello {name}"
+            gen "hello {name}"
         }
     "#);
 }
@@ -324,7 +324,7 @@ fn workflow_calls_workflow() {
     // of later workflows (or at least be registered).
     ok(r#"
         workflow helper(x: String) -> String {
-            tool "process {x}"
+            gen "process {x}"
         }
         workflow main() -> String {
             let h = helper
@@ -454,7 +454,7 @@ fn err_workflow_return_mismatch() {
 
 #[test]
 fn js_requires_annotation() {
-    // Unannotated `js` binding is a type error — same as tool.
+    // Unannotated `js` binding is a type error — same as gen.
     err(
         r#"
             workflow f() -> Number {
@@ -462,7 +462,7 @@ fn js_requires_annotation() {
                 x
             }
         "#,
-        "tool calls require a type annotation",
+        "gen calls require a type annotation",
     );
 }
 
@@ -522,7 +522,7 @@ fn js_any_type_when_checked() {
 fn enforce_policy_variable() {
     ok(r#"
         workflow f() -> String {
-            let rules: Policy = tool "generate"
+            let rules: Policy = gen "generate"
             enforce rules
             "done"
         }
@@ -534,7 +534,7 @@ fn enforce_named_policy_type() {
     ok(r#"
         type Rules = Policy
         workflow f() -> String {
-            let r: Rules = tool "generate"
+            let r: Rules = gen "generate"
             enforce r
             "done"
         }
