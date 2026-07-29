@@ -14,7 +14,7 @@
 //   - Self-healing on invalid policy JSON via @retries
 //   - SDK-injected PolicySpec schema (no schema in prompt)
 //
-// Run: hadl examples/gradual_policy_updated.hadl --copilot
+// Run: pact examples/gradual_policy_updated.pact --copilot
 
 @retries 3
 

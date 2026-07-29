@@ -1,4 +1,4 @@
-# HADL - Copilot Instructions
+# Pact - Copilot Instructions
 
 ## Build & Test Commands
 
@@ -23,36 +23,36 @@ cargo test test_parse_let_binding
 # Install CLI locally
 cargo install --path cli
 
-# Run a HADL program with TUI dashboard
-hadl program.hadl --tui
+# Run a Pact program with TUI dashboard
+pact program.pact --tui
 
 # Run headless
-hadl program.hadl
+pact program.pact
 
 # Run with Copilot SDK backend and Cedar policy file
-hadl program.hadl --copilot --policy policy.json
+pact program.pact --copilot --policy policy.json
 
-# Run a HADL example
-hadl examples/hello.hadl
+# Run a Pact example
+pact examples/hello.pact
 ```
 
 ## Architecture
 
-HADL is a runtime for executing agentic programs, built on the Copilot SDK. Programs are standalone `.hadl` source files parsed at load time by a pest PEG grammar, type-checked, and interpreted via a tree-walking AST interpreter.
+Pact is a runtime for executing agentic programs, built on the Copilot SDK. Programs are standalone `.pact` source files parsed at load time by a pest PEG grammar, type-checked, and interpreted via a tree-walking AST interpreter.
 
 ### Workspace Crates (dependency order)
 
 1. **`types`** — `SchemaType`, `Value`, `RuntimeEvent`, `RuntimeError`, `ValidationError`, `HasSchema` trait
-2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), pest PEG grammar (`hadl.pest`), `pest_parse::parse_program`, bidirectional type checker (`syntax::check`)
+2. **`syntax`** — AST types (`Program`, `Type`, `Expr`, …), pest PEG grammar (`pact.pest`), `pest_parse::parse_program`, bidirectional type checker (`syntax::check`)
 3. **`policy`** — Cedar-based authorization: `(Principal, Action, Resource)` triplets evaluated via Cedar policies
 4. **`runtime`** — `Interpreter` tree-walks the AST; `InputProvider` trait for user I/O; `CopilotClient` wrapper; `boa_engine` for JS expressions; gradual schema typing with provenance-aware retry
 5. **`dashboard`** — TUI visualization with ratatui, driven by `RuntimeEvent` channel
-6. **`cli`** — `hadl` binary: reads `.hadl` files, resolves `@policy`/`@retries` pragmas, combines runtime + dashboard + policy
+6. **`cli`** — `pact` binary: reads `.pact` files, resolves `@policy`/`@retries` pragmas, combines runtime + dashboard + policy
 
 ### Parser Pipeline
 
 ```
-.hadl source file
+.pact source file
     ↓ [syntax::parse_program in syntax/src/pest_parse.rs]
 syntax::Program (AST) + Pragmas
     ↓ [syntax::check::check_program in syntax/src/check.rs]
@@ -61,17 +61,17 @@ Type-validated AST (errors on failure)
 Tree-walking evaluation with Copilot SDK calls
 ```
 
-The CLI reads `.hadl` files, parses them with the pest PEG grammar into a `syntax::Program` AST, type-checks, then interprets. There is no compile-time macro step — parsing and type checking happen at load time.
+The CLI reads `.pact` files, parses them with the pest PEG grammar into a `syntax::Program` AST, type-checks, then interprets. There is no compile-time macro step — parsing and type checking happen at load time.
 
 ### Key Source Files
 
-- **`syntax/hadl.pest`** — PEG grammar: pragmas, types, expressions, JS interop, `as` clauses
+- **`syntax/pact.pest`** — PEG grammar: pragmas, types, expressions, JS interop, `as` clauses
 - **`syntax/src/ast.rs`** — AST node types: `Program`, `Pragma`, `Declaration`, `WorkflowDecl`, `TypeDecl`, `Type`, `Expr` (including `Js`, `Call` with principals), `Prompt`, `FieldInit`
 - **`syntax/src/pest_parse.rs`** — `parse_program()`: pest grammar → AST builder functions
 - **`syntax/src/check.rs`** — `TypeEnv`, `TypeError`, `infer`/`check`/`subtype`/`check_program`; also exposes `check_expr`/`infer_expr` for gradual re-typechecking
 - **`runtime/src/lib.rs`** — `Interpreter`, `InterpreterContext`, `InputProvider` trait, `eval_js()` for boa_engine JS evaluation
 - **`runtime/src/copilot.rs`** — `CopilotClient` wrapping the Copilot SDK for gen/agent calls
-- **`cli/src/main.rs`** — CLI entry: parse `.hadl` file, resolve `@policy` pragma, build context, run interpreter
+- **`cli/src/main.rs`** — CLI entry: parse `.pact` file, resolve `@policy` pragma, build context, run interpreter
 
 ### Runtime Execution Model
 
@@ -109,7 +109,7 @@ The `Interpreter` evaluates expressions recursively:
 - `let` is immutable, `var` is mutable; `name = expr` reassigns mutable variables
 - `if` has optional `else` branch (no else → side-effect only)
 - AST types in `ast.rs` with `syntax::Span` for source locations
-- Pest PEG grammar in `hadl.pest`; builder functions in `pest_parse.rs`
+- Pest PEG grammar in `pact.pest`; builder functions in `pest_parse.rs`
 - Parsing precedence: primary → postfix (`.field`, `[i]`) → comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) → sequencing (`;`)
 - Record disambiguation: type uses `:` (`{ name: String }`), expr uses `=` (`{ name = "John" }`), update uses `|` (`{ r | name = "Matt" }`)
 - String interpolation: backtick ``expr`` evaluates JavaScript expressions inside strings via boa_engine
@@ -139,11 +139,11 @@ The `Interpreter` evaluates expressions recursively:
 `js <expr>` evaluates JavaScript inline via `boa_engine`:
 - JS code captures everything until the next newline or `;`
 - `js { ... }` block syntax evaluates multi-line JS as a single program
-- All HADL variables in scope are injected into the JS global context
-- Results are automatically converted back to HADL values (numbers, strings, booleans, arrays, objects)
+- All Pact variables in scope are injected into the JS global context
+- Results are automatically converted back to Pact values (numbers, strings, booleans, arrays, objects)
 - JS errors are wrapped in `InterpreterError::JsError`
 
-```hadl
+```pact
 let x: Number = js 2 + 3
 let greeting: String = js "Hello, " + name + "!"
 let result: Number = js {
@@ -157,12 +157,12 @@ let result: Number = js {
 File-level directives that appear before declarations:
 
 - `@policy "path/to/policy.json"` — loads a Cedar policy file for runtime authorization
-  - Path is resolved relative to the `.hadl` file's directory
+  - Path is resolved relative to the `.pact` file's directory
   - CLI `--policy` flag overrides the pragma if both are specified
   - Policy is used by `check_policy()` before every gen/agent call
 - `@retries N` — sets the maximum number of self-healing retries for gradual schema typing errors (default: 3)
 
-```hadl
+```pact
 @policy "permissions-policy.json"
 @retries 5
 
@@ -188,7 +188,7 @@ workflow demo() -> String {
 ### Testing Patterns
 
 - Pest parser tests in `syntax/src/pest_parse.rs`: parse source strings with `parse_program()` and verify AST structure
-- Runtime integration tests in `runtime/tests/`: end-to-end `.hadl` source → parse → interpret
+- Runtime integration tests in `runtime/tests/`: end-to-end `.pact` source → parse → interpret
 - Schema tests in `types/tests/`: subtyping laws, validation, JSON↔SchemaType conversion, diagnostics
 - Property-based tests via `proptest` in `types/tests/schema_subtyping.rs` for subtyping invariants (reflexivity, transitivity, antisymmetry)
 - Test input provider: `MockInput(Vec<String>)` struct defined locally in runtime test files, implements `InputProvider`

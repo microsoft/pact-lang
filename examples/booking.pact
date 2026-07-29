@@ -1,18 +1,18 @@
 // Hotel Booking System — Gradual Schema Typing + Self-Healing
 //
 // The gen generates a booking form schema based on the user's request.
-// HADL re-typechecks with the concrete schema, so field access is validated.
+// Pact re-typechecks with the concrete schema, so field access is validated.
 // If the schema is wrong (e.g., missing fields), @retries triggers
 // self-healing: the gen is re-invoked with the type error as feedback.
 //
-// Run: hadl examples/booking.hadl --copilot
+// Run: pact examples/booking.pact --copilot
 
 @retries 3
 
 workflow book_hotel() -> String {
     let request = ask "What kind of hotel are you looking for?"
 
-    // Tool generates a JSON Schema — HADL resolves it to a concrete record type
+    // Tool generates a JSON Schema — Pact resolves it to a concrete record type
     let form_schema: Schema = gen "Generate a JSON Schema for a hotel booking form based on: `request`. Include fields: name (string), check_in (string), check_out (string), room_type (string), guests (integer)"
 
     // This binding is type-checked against the generated schema

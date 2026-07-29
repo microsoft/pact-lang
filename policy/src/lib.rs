@@ -1,6 +1,6 @@
-//! Policy validation and authorization for HADL workflows.
+//! Policy validation and authorization for Pact workflows.
 //!
-//! This crate provides runtime authorization checking for HADL workflows.
+//! This crate provides runtime authorization checking for Pact workflows.
 //! It validates (Principal, Action, Resource) triplets against policies
 //! before allowing gen execution, using the Cedar policy engine.
 

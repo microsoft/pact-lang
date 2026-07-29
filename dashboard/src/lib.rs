@@ -1,4 +1,4 @@
-//! TUI dashboard for HADL programs.
+//! TUI dashboard for Pact programs.
 //!
 //! Three-panel layout:
 //! - Left: workflow source code with instruction pointer

@@ -1,4 +1,4 @@
-//! String interpolation for HADL prompt templates.
+//! String interpolation for Pact prompt templates.
 //!
 //! Replaces `{name}` patterns with values from a variable environment.
 

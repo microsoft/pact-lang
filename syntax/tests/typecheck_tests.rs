@@ -1,6 +1,6 @@
 //! TDD tests for the bidirectional type checker.
 //!
-//! Each test parses a HADL program, runs `check_program`, and asserts the result.
+//! Each test parses a Pact program, runs `check_program`, and asserts the result.
 //! Tests are organized by category: literals, bindings, control flow, data, etc.
 
 use syntax::check::*;
@@ -10,7 +10,7 @@ use syntax::*;
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Parse a HADL program and type-check it. Returns Ok(()) or the errors.
+/// Parse a Pact program and type-check it. Returns Ok(()) or the errors.
 fn check(src: &str) -> Result<(), Vec<TypeError>> {
     let program: Program = syntax::parse_program(src).expect("parse failed");
     check_program(&program)

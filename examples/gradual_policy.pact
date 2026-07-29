@@ -12,7 +12,7 @@
 //   - Admin can access both usage.txt and salaries.txt
 //   - Analyst/auditor can only access usage.txt
 //
-// Run: hadl examples/gradual_policy.hadl --copilot
+// Run: pact examples/gradual_policy.pact --copilot
 
 @retries 3
 

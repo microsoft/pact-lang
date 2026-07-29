@@ -3,13 +3,13 @@
 // The gen generates a scoring workflow as a first-class value,
 // then eval runs it on each car to produce scores.
 //
-// Run: hadl examples/car_advisor.hadl --copilot
+// Run: pact examples/car_advisor.pact --copilot
 
 workflow pick_car() -> String {
     let prefs = ask "What matters most in a car? (e.g., fuel economy, safety, price)"
 
     // Tool generates a workflow (JSON-serialized AST) that scores cars
-    let scorer: (String -> Number) = gen "Create a HADL workflow that takes a car description (String) and returns a score from 1-10 (Number) based on these preferences: `prefs`"
+    let scorer: (String -> Number) = gen "Create a Pact workflow that takes a car description (String) and returns a score from 1-10 (Number) based on these preferences: `prefs`"
 
     let cars: Schema = gen "List 3 popular cars as short one-line descriptions"
 

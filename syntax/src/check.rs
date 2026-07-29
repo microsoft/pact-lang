@@ -1,4 +1,4 @@
-//! Bidirectional type checker for HADL.
+//! Bidirectional type checker for Pact.
 //!
 //! Two modes:
 //! - **Synthesis** (`infer`): given `Γ` and `e`, produce type `T`

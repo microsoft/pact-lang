@@ -1,10 +1,10 @@
 # dashboard
 
-Event-driven TUI dashboard for HADL runtime execution.
+Event-driven TUI dashboard for Pact runtime execution.
 
 ## Overview
 
-This crate provides a terminal user interface for monitoring HADL program
+This crate provides a terminal user interface for monitoring Pact program
 execution. It displays a scrolling log of runtime events (workflow transitions,
 tool calls, reasoning deltas, user prompts, etc.) and an interactive input area
 for responding to prompts.

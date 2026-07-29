@@ -1,4 +1,4 @@
-//! Unified variable environment for the HADL interpreter.
+//! Unified variable environment for the Pact interpreter.
 //!
 //! Consolidates variable values, mutability, schema types, and provenance
 //! into a single structure to prevent desynchronization bugs.

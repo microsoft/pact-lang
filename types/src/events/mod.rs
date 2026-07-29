@@ -1,4 +1,4 @@
-//! Event types for HADL runtime and dashboard communication.
+//! Event types for Pact runtime and dashboard communication.
 
 use crate::value::Value;
 

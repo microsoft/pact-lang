@@ -1,4 +1,4 @@
-//! Pest-based parser: converts pest `Pairs` into HADL AST types.
+//! Pest-based parser: converts pest `Pairs` into Pact AST types.
 
 use pest::Parser;
 use pest_derive::Parser;
@@ -6,12 +6,12 @@ use pest_derive::Parser;
 use crate::ast::*;
 
 #[derive(Parser)]
-#[grammar = "hadl.pest"]
-struct HadlParser;
+#[grammar = "pact.pest"]
+struct PactParser;
 
-/// Parse a HADL source string into a `Program`.
+/// Parse a Pact source string into a `Program`.
 pub fn parse_program(source: &str) -> Result<Program, String> {
-    let pairs = HadlParser::parse(Rule::program, source)
+    let pairs = PactParser::parse(Rule::program, source)
         .map_err(|e| format!("{e}"))?;
 
     let mut pragmas = Vec::new();
@@ -34,9 +34,9 @@ pub fn parse_program(source: &str) -> Result<Program, String> {
     Ok(Program { pragmas, declarations })
 }
 
-/// Parse a standalone HADL expression (for string interpolation).
+/// Parse a standalone Pact expression (for string interpolation).
 pub fn parse_expr(source: &str) -> Result<Expr, String> {
-    let pairs = HadlParser::parse(Rule::expr_entry, source)
+    let pairs = PactParser::parse(Rule::expr_entry, source)
         .map_err(|e| format!("{e}"))?;
 
     for pair in pairs {

@@ -1,4 +1,4 @@
-//! AST interpreter for HADL programs.
+//! AST interpreter for Pact programs.
 //!
 //! Tree-walking evaluator over `syntax::Expr`.
 //!
@@ -929,7 +929,7 @@ impl<C: UserComm> Interpreter<C> {
     // -----------------------------------------------------------------------
 
     /// Evaluate a prompt's string parts, producing the interpolated string.
-    /// Handles {hadl_expr} and `js_expr` interpolation.
+    /// Handles {pact_expr} and `js_expr` interpolation.
     async fn eval_prompt(&mut self, prompt: &Prompt) -> Result<String, InterpreterError> {
         match prompt {
             Prompt::Lit(lit) => {

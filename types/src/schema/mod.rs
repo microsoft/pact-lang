@@ -1,4 +1,4 @@
-//! JSON Schema type system for HADL.
+//! JSON Schema type system for Pact.
 //!
 //! Provides a strongly-typed ADT representing a subset of JSON Schema 2020-12.
 
@@ -559,7 +559,7 @@ impl HasSchema for SchemaType {
     }
 
     /// Return the meta-schema (the schema of JSON Schemas).
-    /// This describes the structure of valid HADL schemas.
+    /// This describes the structure of valid Pact schemas.
     fn infer(&self) -> Result<SchemaType, InferenceError> {
         // The meta-schema for our subset of JSON Schema 2020-12
         // A schema is an object with optional fields: type, properties, items, etc.
@@ -567,7 +567,7 @@ impl HasSchema for SchemaType {
     }
 }
 
-/// The meta-schema describing valid HADL schemas.
+/// The meta-schema describing valid Pact schemas.
 /// This is the schema of schemas - it describes what a valid SchemaType looks like in JSON form.
 /// Requires "type" and "properties" fields for object schemas.
 pub fn meta_schema() -> SchemaType {

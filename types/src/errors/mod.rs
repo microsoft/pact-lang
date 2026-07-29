@@ -1,4 +1,4 @@
-//! Error types for HADL.
+//! Error types for Pact.
 
 pub mod diagnostics;
 
@@ -57,7 +57,7 @@ pub enum ValidationError {
     },
 }
 
-/// Errors that can occur during HADL runtime execution.
+/// Errors that can occur during Pact runtime execution.
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     #[error("Schema conversion error: {0}")]

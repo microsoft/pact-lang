@@ -1,7 +1,7 @@
 //! Embedded JavaScript engine backed by Boa.
 //!
 //! Provides a thin wrapper around `boa_engine::Context` for evaluating
-//! JavaScript expressions inside HADL workflows.  The module is intentionally
+//! JavaScript expressions inside Pact workflows.  The module is intentionally
 //! free of any interpreter-specific types so it can be tested and evolved
 //! independently.
 
@@ -32,7 +32,7 @@ impl JsRuntime {
         }
     }
 
-    /// Inject every HADL variable into the JS global scope, evaluate `code`,
+    /// Inject every Pact variable into the JS global scope, evaluate `code`,
     /// and return the result as a `JsonValue`.
     ///
     /// Mutable variables are **not** written back here – call
@@ -42,7 +42,7 @@ impl JsRuntime {
         code: &str,
         env: &HashMap<String, (JsonValue, bool)>,
     ) -> Result<JsonValue, String> {
-        // Sync HADL env vars into JS global scope
+        // Sync Pact env vars into JS global scope
         for (name, (value, _)) in env {
             let js_val = json_to_js(value, &mut self.ctx)?;
             self.ctx
@@ -64,7 +64,7 @@ impl JsRuntime {
     }
 
     /// Read back every *mutable* variable from the JS context and update the
-    /// HADL environment in place.
+    /// Pact environment in place.
     pub fn writeback_mutable(&mut self, env: &mut HashMap<String, (JsonValue, bool)>) {
         let mutable_vars: Vec<String> = env
             .iter()
@@ -162,9 +162,9 @@ fn js_to_json(val: &JsValue, ctx: &mut boa_engine::Context) -> Result<JsonValue,
     } else if let Some(s) = val.as_string() {
         Ok(JsonValue::String(s.to_std_string_escaped()))
     } else if val.is_callable() {
-        Err("Cannot convert JavaScript function to HADL value".into())
+        Err("Cannot convert JavaScript function to Pact value".into())
     } else if val.is_symbol() {
-        Err("Cannot convert JavaScript Symbol to HADL value".into())
+        Err("Cannot convert JavaScript Symbol to Pact value".into())
     } else if val.is_object() {
         // Try to serialize via JSON.stringify
         let json_opt = val
@@ -262,7 +262,7 @@ mod tests {
         let mut rt = JsRuntime::new();
         let mut env = HashMap::new();
         env.insert("x".to_string(), (JsonValue::from(5), false));
-        // JS modifies x but it's immutable in HADL
+        // JS modifies x but it's immutable in Pact
         let _ = rt.eval("x = 99", &env).unwrap();
         rt.writeback_mutable(&mut env);
         // Immutable → not written back

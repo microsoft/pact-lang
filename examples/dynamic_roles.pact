@@ -11,8 +11,8 @@
 //   - Scoped principal validation against dynamically generated roles
 //
 // Run:
-//   hadl examples/dynamic_roles.hadl
-//   hadl examples/dynamic_roles.hadl --copilot
+//   pact examples/dynamic_roles.pact
+//   pact examples/dynamic_roles.pact --copilot
 
 @retries 3
 

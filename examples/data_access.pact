@@ -6,10 +6,10 @@
 //   - "analyst" is blocked from salary/financial queries by Cedar policy
 //
 // Run without policy (all succeed):
-//   hadl examples/data_access.hadl
+//   pact examples/data_access.pact
 //
 // Run with policy (analyst blocked from salary):
-//   hadl examples/data_access.hadl --policy examples/data_access_policy.json
+//   pact examples/data_access.pact --policy examples/data_access_policy.json
 
 @policy "data_access_policy.json"
 

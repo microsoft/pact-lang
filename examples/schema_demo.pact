@@ -1,6 +1,6 @@
 // Schema typing demo: gradual typing with runtime schema generation
 //
-// This example demonstrates how HADL's gradual type system works:
+// This example demonstrates how Pact's gradual type system works:
 // 1. A gen generates a JSON Schema at runtime
 // 2. The schema becomes a concrete type for subsequent bindings
 // 3. Field access is validated against the generated schema

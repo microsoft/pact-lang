@@ -3,7 +3,7 @@
 // Uses JavaScript expressions for arithmetic (budget calculations)
 // and backtick interpolation for inline computation.
 //
-// Run: hadl examples/vacation.hadl --copilot
+// Run: pact examples/vacation.pact --copilot
 
 workflow plan_vacation() -> String {
     let budget_str = ask "What is your total vacation budget (in dollars)?"

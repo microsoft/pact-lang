@@ -1,7 +1,7 @@
-//! End-to-end integration tests for HADL.
+//! End-to-end integration tests for Pact.
 //!
 //! Each test exercises the full pipeline:
-//!   parse .hadl source → typecheck → interpret → verify JSON output
+//!   parse .pact source → typecheck → interpret → verify JSON output
 //!
 //! These replace the old codegen_tests.rs and roundtrip_tests.rs that were
 //! deleted during the pest migration.
@@ -226,7 +226,7 @@ async fn e2e_if_no_else_true() {
 
 #[tokio::test]
 async fn e2e_while_loop() {
-    // HADL's native `<` for the condition; JS for arithmetic increment.
+    // Pact's native `<` for the condition; JS for arithmetic increment.
     // While returns null but we read `i` afterwards.
     let val = run_ok(
         r#"
@@ -299,7 +299,7 @@ async fn e2e_js_expression() {
 }
 
 #[tokio::test]
-async fn e2e_js_with_hadl_vars() {
+async fn e2e_js_with_pact_vars() {
     let val = run_ok(
         r#"
         workflow f() -> Number {
@@ -349,7 +349,7 @@ async fn e2e_js_string_concat() {
 
 #[tokio::test]
 async fn e2e_js_writeback_mutable() {
-    // When JS modifies a mutable HADL variable, the change propagates back.
+    // When JS modifies a mutable Pact variable, the change propagates back.
     let val = run_ok(
         r#"
         workflow f() -> Number {
@@ -366,7 +366,7 @@ async fn e2e_js_writeback_mutable() {
 
 #[tokio::test]
 async fn e2e_js_writeback_immutable_unchanged() {
-    // JS reassigning an immutable HADL variable does NOT propagate back.
+    // JS reassigning an immutable Pact variable does NOT propagate back.
     let val = run_ok(
         r#"
         workflow f() -> Number {
@@ -638,7 +638,7 @@ async fn e2e_multi_step_workflow() {
 
 #[tokio::test]
 async fn e2e_parse_error() {
-    let err = run("this is not valid hadl", vec![]).await;
+    let err = run("this is not valid pact", vec![]).await;
     assert!(err.is_err(), "invalid source should produce a parse error");
 }
 

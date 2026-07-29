@@ -1,4 +1,4 @@
-//! Common types for HADL runtime and dashboard.
+//! Common types for Pact runtime and dashboard.
 
 pub mod errors;
 pub mod events;

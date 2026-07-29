@@ -1,6 +1,6 @@
 //! Cedar policy engine integration for runtime authorization.
 //!
-//! Converts HADL authorization triplets to Cedar requests and evaluates them
+//! Converts Pact authorization triplets to Cedar requests and evaluates them
 //! against compiled Cedar policies on a per-request basis at runtime.
 
 use crate::policy_spec::{
@@ -116,7 +116,7 @@ impl CedarValidator {
 
     // ─── Cedar Policy Generation ───────────────────────────────────────
 
-    /// Convert HADL PolicySpec to Cedar PolicySet.
+    /// Convert Pact PolicySpec to Cedar PolicySet.
     fn spec_to_cedar(spec: &PolicySpec) -> Result<PolicySet, String> {
         let mut cedar_policies = Vec::new();
         for policy in &spec.policies {
@@ -131,7 +131,7 @@ impl CedarValidator {
         })
     }
 
-    /// Convert a single HADL Policy to Cedar syntax string.
+    /// Convert a single Pact Policy to Cedar syntax string.
     fn policy_to_cedar(policy: &Policy) -> Result<String, String> {
         let effect = match policy.effect {
             Effect::Permit => "permit",
@@ -174,19 +174,19 @@ impl CedarValidator {
                 .iter()
                 .filter_map(|p| match p {
                     ActionPattern::ReadFile => {
-                        Some("action == HADL::Action::\"ReadFile\"".to_string())
+                        Some("action == Pact::Action::\"ReadFile\"".to_string())
                     }
                     ActionPattern::WriteFile => {
-                        Some("action == HADL::Action::\"WriteFile\"".to_string())
+                        Some("action == Pact::Action::\"WriteFile\"".to_string())
                     }
                     ActionPattern::InvokeAgent => {
-                        Some("action == HADL::Action::\"InvokeAgent\"".to_string())
+                        Some("action == Pact::Action::\"InvokeAgent\"".to_string())
                     }
                     ActionPattern::ExecuteGen => {
-                        Some("action == HADL::Action::\"ExecuteGen\"".to_string())
+                        Some("action == Pact::Action::\"ExecuteGen\"".to_string())
                     }
                     ActionPattern::ActionType { action } => {
-                        Some(format!("action == HADL::Action::\"{}\"", action))
+                        Some(format!("action == Pact::Action::\"{}\"", action))
                     }
                     _ => None,
                 })
@@ -263,20 +263,20 @@ impl CedarValidator {
     fn principal_to_cedar(pattern: &PrincipalPattern) -> String {
         match pattern {
             PrincipalPattern::Any => "".to_string(),
-            PrincipalPattern::Role { .. } => "is HADL::Node".to_string(),
-            PrincipalPattern::AnyOf { .. } => "is HADL::Node".to_string(),
+            PrincipalPattern::Role { .. } => "is Pact::Node".to_string(),
+            PrincipalPattern::AnyOf { .. } => "is Pact::Node".to_string(),
         }
     }
 
     fn action_to_cedar(pattern: &ActionPattern) -> String {
         match pattern {
             ActionPattern::Any => "".to_string(),
-            ActionPattern::ReadFile => "== HADL::Action::\"ReadFile\"".to_string(),
-            ActionPattern::WriteFile => "== HADL::Action::\"WriteFile\"".to_string(),
-            ActionPattern::InvokeAgent => "== HADL::Action::\"InvokeAgent\"".to_string(),
-            ActionPattern::ExecuteGen => "== HADL::Action::\"ExecuteGen\"".to_string(),
+            ActionPattern::ReadFile => "== Pact::Action::\"ReadFile\"".to_string(),
+            ActionPattern::WriteFile => "== Pact::Action::\"WriteFile\"".to_string(),
+            ActionPattern::InvokeAgent => "== Pact::Action::\"InvokeAgent\"".to_string(),
+            ActionPattern::ExecuteGen => "== Pact::Action::\"ExecuteGen\"".to_string(),
             ActionPattern::ActionType { action } => {
-                format!("== HADL::Action::\"{}\"", action)
+                format!("== Pact::Action::\"{}\"", action)
             }
             ActionPattern::AnyOf { .. } => "".to_string(),
         }
@@ -306,7 +306,7 @@ impl CedarValidator {
         });
 
         entities_json.push(serde_json::json!({
-            "uid": { "type": "HADL::Node", "id": format!("node_{}", node_id) },
+            "uid": { "type": "Pact::Node", "id": format!("node_{}", node_id) },
             "attrs": principal_attrs,
             "parents": []
         }));
@@ -320,7 +320,7 @@ impl CedarValidator {
         }
 
         let resource_json = serde_json::json!({
-            "uid": { "type": "HADL::Resource::Output", "id": format!("output_{}", node_id) },
+            "uid": { "type": "Pact::Resource::Output", "id": format!("output_{}", node_id) },
             "attrs": attrs,
             "parents": []
         });
@@ -333,7 +333,7 @@ impl CedarValidator {
     /// Convert an AuthTriplet to a Cedar authorization request.
     fn triplet_to_request(&self, triplet: &AuthTriplet) -> Request {
         let principal = EntityUid::from_str(&format!(
-            "HADL::Node::\"node_{}\"",
+            "Pact::Node::\"node_{}\"",
             triplet.principal.node_id
         ))
         .expect("Invalid principal UID");
@@ -344,12 +344,12 @@ impl CedarValidator {
             Action::WriteFile { .. } => "WriteFile",
             Action::InvokeAgent { .. } => "InvokeAgent",
         };
-        let action = EntityUid::from_str(&format!("HADL::Action::\"{}\"", action_name))
+        let action = EntityUid::from_str(&format!("Pact::Action::\"{}\"", action_name))
             .expect("Invalid action UID");
 
         let Resource::NodeOutput { node_id } = &triplet.resource;
         let resource = EntityUid::from_str(&format!(
-            "HADL::Resource::Output::\"output_{}\"",
+            "Pact::Resource::Output::\"output_{}\"",
             node_id
         ))
         .expect("Invalid resource UID");

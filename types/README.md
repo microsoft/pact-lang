@@ -1,10 +1,10 @@
 # types
 
-Core types for the HADL workspace.
+Core types for the Pact workspace.
 
 ## Overview
 
-This crate provides the foundational types used across all HADL crates: JSON Schema types, values, events, and errors.
+This crate provides the foundational types used across all Pact crates: JSON Schema types, values, events, and errors.
 
 ## Public Exports
 

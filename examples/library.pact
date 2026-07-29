@@ -3,7 +3,7 @@
 // Generates a schema for books, then populates a catalog.
 // Field access on schema-typed array elements is validated.
 //
-// Run: hadl examples/library.hadl --copilot
+// Run: pact examples/library.pact --copilot
 
 @retries 2
 

@@ -1,10 +1,10 @@
 # runtime
 
-Tree-walking AST interpreter for HADL programs.
+Tree-walking AST interpreter for Pact programs.
 
 ## Overview
 
-This crate provides the runtime that executes HADL programs by recursively evaluating the parsed AST. It integrates with the Copilot SDK for tool and agent execution, supports Cedar policy enforcement, and emits structured events for dashboard/TUI consumption.
+This crate provides the runtime that executes Pact programs by recursively evaluating the parsed AST. It integrates with the Copilot SDK for tool and agent execution, supports Cedar policy enforcement, and emits structured events for dashboard/TUI consumption.
 
 ## Public Exports
 
@@ -133,8 +133,8 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() {
-    // Parse a .hadl source file with the pest parser
-    let source = std::fs::read_to_string("hello.hadl").unwrap();
+    // Parse a .pact source file with the pest parser
+    let source = std::fs::read_to_string("hello.pact").unwrap();
     let program = syntax::parse_program(&source).unwrap();
 
     let ctx = InterpreterContext {
@@ -178,7 +178,7 @@ impl InputProvider for MyInputProvider {
    - **Control flow**: `if`/`while`/`for` evaluated as expected
    - **Data structures**: arrays, records, field access, indexing, record updates
    - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=`
-   - **`js` expressions**: call `eval_js()` with boa_engine, inject HADL variables into JS scope, convert result back
+   - **`js` expressions**: call `eval_js()` with boa_engine, inject Pact variables into JS scope, convert result back
 3. All values are `serde_json::Value` at runtime
 4. String interpolation replaces `{var}` in prompts with environment values
 5. Returns the final value from the workflow body

@@ -1,10 +1,10 @@
-# Policy — Runtime Authorization for HADL Workflows
+# Policy — Runtime Authorization for Pact Workflows
 
-Cedar-based runtime authorization for HADL agentic workflows.
+Cedar-based runtime authorization for Pact agentic workflows.
 
 ## Overview
 
-The policy crate enforces security constraints on HADL workflows at runtime. Every action an AI agent takes — reading files, writing files, executing tools, invoking agents — is checked against Cedar policies before execution. If a policy forbids the action, the workflow is terminated immediately (in Strict mode).
+The policy crate enforces security constraints on Pact workflows at runtime. Every action an AI agent takes — reading files, writing files, executing tools, invoking agents — is checked against Cedar policies before execution. If a policy forbids the action, the workflow is terminated immediately (in Strict mode).
 
 The system is built on two pillars:
 
@@ -53,8 +53,8 @@ The system is built on two pillars:
 Policies are loaded globally via the `--policy` flag — they apply to every action in the program:
 
 ```bash
-hadl program.hadl --policy policies.json
-hadl program.hadl --tui --policy policies.json
+pact program.pact --policy policies.json
+pact program.pact --tui --policy policies.json
 ```
 
 ## Policy File Format

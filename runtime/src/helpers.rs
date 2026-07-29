@@ -1,4 +1,4 @@
-//! Helper functions for the HADL interpreter.
+//! Helper functions for the Pact interpreter.
 //!
 //! Small pure utilities shared across interpreter evaluation.
 

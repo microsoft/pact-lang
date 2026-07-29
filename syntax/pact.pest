@@ -1,4 +1,4 @@
-// HADL PEG grammar for pest parser
+// Pact PEG grammar for pest parser
 
 WHITESPACE = _{ " " | "\t" | "\r" }
 COMMENT    = _{ "//" ~ (!NEWLINE ~ ANY)* }

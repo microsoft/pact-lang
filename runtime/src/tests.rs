@@ -1,4 +1,4 @@
-//! Unit tests for the HADL interpreter.
+//! Unit tests for the Pact interpreter.
 
 use std::collections::HashMap;
 use std::sync::Arc;

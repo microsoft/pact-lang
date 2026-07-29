@@ -1,5 +1,5 @@
 // Example demonstrating JavaScript interop
-// js expressions can access HADL variables and return values
+// js expressions can access Pact variables and return values
 
 workflow js_demo() -> Number {
     let x: Number = js 2 + 3

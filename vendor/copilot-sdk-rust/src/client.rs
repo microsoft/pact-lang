@@ -689,8 +689,8 @@ impl Client {
                     "terminal": true
                 },
                 "clientInfo": {
-                    "name": "hadl",
-                    "title": "HADL Runtime",
+                    "name": "pact",
+                    "title": "Pact Runtime",
                     "version": "0.1.0"
                 }
             });
@@ -1277,7 +1277,7 @@ impl Client {
                         }
                     }
                 }
-                // tool_call, tool_call_update, etc. — ignored in HADL
+                // tool_call, tool_call_update, etc. — ignored in Pact
             }
         });
 

@@ -27,7 +27,7 @@ impl Span {
 // Top-level
 // ---------------------------------------------------------------------------
 
-/// A complete HADL program: pragmas followed by declarations.
+/// A complete Pact program: pragmas followed by declarations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Program {
     pub pragmas: Vec<Pragma>,
@@ -159,7 +159,7 @@ pub enum Expr {
     Agent { prompt: Prompt, principal: Option<PrincipalRef> },
 
     // --- JavaScript interop ---
-    /// `js <expression>` — evaluate JavaScript and return a HADL value
+    /// `js <expression>` — evaluate JavaScript and return a Pact value
     Js(JsExpr),
 
     // --- Policy enforcement ---
@@ -207,7 +207,7 @@ pub enum Prompt {
     Lit(LitStr),
 }
 
-/// A JavaScript expression embedded in HADL.
+/// A JavaScript expression embedded in Pact.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsExpr {
     pub code: String,

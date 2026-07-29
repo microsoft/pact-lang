@@ -1,4 +1,4 @@
-//! Copilot SDK client wrapper for HADL runtime.
+//! Copilot SDK client wrapper for Pact runtime.
 //!
 //! Provides `CopilotClient` which wraps `copilot_sdk::Client` + `Session`
 //! and exposes `tool_call()` / `agent_call()` methods that translate
@@ -199,7 +199,7 @@ impl CopilotClient {
     /// `send_and_collect` under the hood and also emit runtime events from a
     /// separate subscription.
     ///
-    /// NOTE: streaming mode is currently unused in HADL (streaming is always
+    /// NOTE: streaming mode is currently unused in Pact (streaming is always
     /// false), so this is a best-effort implementation.
     async fn send_streaming(
         &self,

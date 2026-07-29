@@ -1,21 +1,21 @@
-# HADL — Hierarchical Agent Dataflow Language
+# Pact - Lazy Validation and Self-Healing for Agentic Programs
 
-A typed DSL for agentic programs. Programs are `.hadl` files interpreted by a tree-walking AST interpreter with LLM gen calls via [copilot-sdk-rust](https://github.com/copilot-community-sdk/copilot-sdk-rust).
+A typed DSL for agentic programs. Programs are `.pact` files interpreted by a tree-walking AST interpreter with LLM gen calls via [copilot-sdk-rust](https://github.com/copilot-community-sdk/copilot-sdk-rust).
 
 ## Quick Start
 
 ```bash
 cargo install --path cli          # Install the CLI
-hadl examples/hello.hadl          # Run a program
-hadl examples/hello.hadl --tui    # Run with TUI dashboard
-hadl examples/hello.hadl --copilot  # Run with real LLM calls
+pact examples/hello.pact          # Run a program
+pact examples/hello.pact --tui    # Run with TUI dashboard
+pact examples/hello.pact --copilot  # Run with real LLM calls
 ```
 
 ## Language Features
 
 ### Workflows & Types
 
-```hadl
+```pact
 type Person = { name: String, age: Number }   // stored as Schema + JS constructor
 
 workflow greet(name: String) -> String {
@@ -30,7 +30,7 @@ Primitives: `String`, `Number`, `Bool`, `Schema`. Composites: `(A -> B)` arrow t
 
 Four ways to interact with users and LLMs:
 
-```hadl
+```pact
 let name = ask "What is your name?"                      // Human input
 say "Hello, `name`!"                                     // Output to user (non-blocking)
 let result: String = gen "Summarize: `text`"            // LLM gen call
@@ -39,7 +39,7 @@ let analysis: String = gen "Classify: `data`" as "analyst"  // Named principal
 
 ### Control Flow
 
-```hadl
+```pact
 if (x == "yes") { gen "proceed" } else { gen "cancel" }
 while (active) { active = gen "check status" }
 for item in items { say "Processing `item`" }
@@ -49,9 +49,9 @@ for item in items { say "Processing `item`" }
 
 All arithmetic and computation is done through embedded JS via `boa_engine`:
 
-```hadl
+```pact
 let x: Number = js 2 + 3                  // Inline JS
-let total: Number = js remaining - cost    // HADL vars accessible in JS
+let total: Number = js remaining - cost    // Pact vars accessible in JS
 let result: Number = js {                  // Multi-line JS block
     let factor = x * 2;
     factor + 10
@@ -62,7 +62,7 @@ let result: Number = js {                  // Multi-line JS block
 
 `` `expr` `` inside strings evaluates JavaScript expressions via boa_engine:
 
-```hadl
+```pact
 say "Hello `person.name`, age `person.age`"
 say "Item: `items[0]`"
 say "Total: `price * quantity`"
@@ -72,7 +72,7 @@ say "Total: `price * quantity`"
 
 Schemas generated at runtime become concrete types. The interpreter re-typechecks remaining code and self-heals on errors:
 
-```hadl
+```pact
 @retries 3
 
 let schema: Schema = gen "Generate a user schema with name and email"
@@ -84,7 +84,7 @@ say "Name: `person.name`"   // JS field access, validated against generated sche
 
 Workflows are values with arrow types. `eval` calls a generated workflow:
 
-```hadl
+```pact
 let scorer: (String -> Number) = gen "Create a scoring workflow"
 let score: Number = eval scorer("item description")
 ```
@@ -93,7 +93,7 @@ let score: Number = eval scorer("item description")
 
 Cedar-based authorization with principal-scoped gen calls:
 
-```hadl
+```pact
 @policy "policy.json"
 
 let public: String = gen "Query public stats" as "analyst"
@@ -103,38 +103,38 @@ let secret: String = gen "Query salary data" as "analyst"   // BLOCKED by policy
 ## Examples
 
 ```bash
-hadl examples/hello.hadl                                    # Simplest workflow
-hadl examples/booking.hadl --copilot                        # Schema typing + self-healing
-hadl examples/car_advisor.hadl --copilot                    # Workflow generation + eval
-hadl examples/library.hadl --copilot                        # Nested schema + for loop
-hadl examples/vacation.hadl --copilot                       # JS budget tracking
-hadl examples/data_access.hadl                              # Policy enforcement
-hadl examples/policy_demo.hadl --arg file_path="/src/main.rs"  # Typed parameters
+pact examples/hello.pact                                    # Simplest workflow
+pact examples/booking.pact --copilot                        # Schema typing + self-healing
+pact examples/car_advisor.pact --copilot                    # Workflow generation + eval
+pact examples/library.pact --copilot                        # Nested schema + for loop
+pact examples/vacation.pact --copilot                       # JS budget tracking
+pact examples/data_access.pact                              # Policy enforcement
+pact examples/policy_demo.pact --arg file_path="/src/main.rs"  # Typed parameters
 ```
 
 | Example | Feature Exercised |
 |---------|-------------------|
-| `hello.hadl` | Basic workflow — ask + gen + interpolation |
-| `schema.hadl` | Mutable vars, while loop, Schema type |
-| `booking.hadl` | **Gradual schema typing** + `@retries` self-healing |
-| `car_advisor.hadl` | **Workflow generation** + `eval` |
-| `library.hadl` | **Nested schema** + for loop over typed array |
-| `vacation.hadl` | **JS interop** — arithmetic + backtick interpolation |
-| `data_access.hadl` | **Policy enforcement** — analyst/auditor principals |
-| `permissions.hadl` | `@policy` pragma + `as` clauses |
-| `js_demo.hadl` | JS expressions + variable access |
-| `schema_demo.hadl` | Schema mutation + re-typechecking |
-| `architect.hadl` | Meta-workflow generation loop |
-| `code_review.hadl` | For loop + JS data |
-| `research.hadl` | Parallel search + synthesis |
-| `planner.hadl` | Subtask planning with JS objects |
+| `hello.pact` | Basic workflow — ask + gen + interpolation |
+| `schema.pact` | Mutable vars, while loop, Schema type |
+| `booking.pact` | **Gradual schema typing** + `@retries` self-healing |
+| `car_advisor.pact` | **Workflow generation** + `eval` |
+| `library.pact` | **Nested schema** + for loop over typed array |
+| `vacation.pact` | **JS interop** — arithmetic + backtick interpolation |
+| `data_access.pact` | **Policy enforcement** — analyst/auditor principals |
+| `permissions.pact` | `@policy` pragma + `as` clauses |
+| `js_demo.pact` | JS expressions + variable access |
+| `schema_demo.pact` | Schema mutation + re-typechecking |
+| `architect.pact` | Meta-workflow generation loop |
+| `code_review.pact` | For loop + JS data |
+| `research.pact` | Parallel search + synthesis |
+| `planner.pact` | Subtask planning with JS objects |
 
 See [`examples/README.md`](examples/README.md) for the full list.
 
 ## CLI Reference
 
 ```
-hadl <program.hadl> [options]
+pact <program.pact> [options]
 
 Options:
   --tui              Run with interactive TUI dashboard
@@ -146,15 +146,15 @@ Options:
 
 ## Pragmas
 
-```hadl
-@policy "path/to/policy.json"   // Cedar policy file (relative to .hadl file)
+```pact
+@policy "path/to/policy.json"   // Cedar policy file (relative to .pact file)
 @retries 5                      // Max self-healing retries (default: 3)
 ```
 
 ## Architecture
 
 ```
-.hadl file → pest parser → AST → type checker → interpreter
+.pact file → pest parser → AST → type checker → interpreter
                                                     ├─ user prompts (stdin/TUI)
                                                     ├─ gen/agent calls (Copilot SDK)
                                                     ├─ js expressions (boa_engine)
@@ -168,16 +168,16 @@ Options:
 | `runtime` | Tree-walking interpreter, JS engine, environment |
 | `policy` | Cedar-based runtime authorization |
 | `dashboard` | Event-driven TUI with ratatui |
-| `cli` | `hadl` binary |
+| `cli` | `pact` binary |
 
 ## Build & Test
 
 ```bash
 cargo build                     # Build everything
-cargo test                      # Run all 437 tests
+cargo test                      # Run all 388 tests
 cargo test -p syntax            # Test parser + type checker
 cargo test -p runtime           # Test interpreter
-hadl examples/hello.hadl        # Run an example
+pact examples/hello.pact        # Run an example
 ```
 
 ## License

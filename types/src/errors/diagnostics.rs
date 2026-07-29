@@ -1,4 +1,4 @@
-//! Diagnostic reporting for HADL using codespan-reporting.
+//! Diagnostic reporting for Pact using codespan-reporting.
 //!
 //! Provides beautiful rustc-style error messages for validation failures.
 

@@ -1,6 +1,6 @@
-//! HADL CLI — command-line interface for running HADL programs.
+//! Pact CLI — command-line interface for running Pact programs.
 //!
-//! Loads .hadl source files, parses them via pest, and runs them through
+//! Loads .pact source files, parses them via pest, and runs them through
 //! the AST interpreter with optional TUI dashboard.
 
 use std::collections::HashMap;
@@ -18,10 +18,10 @@ use types::RuntimeEvent;
 // ---------------------------------------------------------------------------
 
 #[derive(ClapParser)]
-#[command(name = "hadl")]
-#[command(about = "HADL - Hierarchical Agent Dataflow Language")]
+#[command(name = "pact")]
+#[command(about = "Pact - Lazy Validation and Self-Healing for Agentic Programs")]
 struct Cli {
-    /// HADL program file (.hadl)
+    /// Pact program file (.pact)
     program: std::path::PathBuf,
 
     /// Run with interactive TUI dashboard
@@ -65,7 +65,7 @@ struct Cli {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    // Read and parse the HADL source file
+    // Read and parse the Pact source file
     let source = std::fs::read_to_string(&cli.program)
         .map_err(|e| format!("failed to read {}: {e}", cli.program.display()))?;
     let program = syntax::parse_program(&source)
